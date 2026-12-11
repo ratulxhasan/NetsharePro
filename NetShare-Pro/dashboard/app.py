@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 import threading
 from pathlib import Path
 from typing import Optional
@@ -133,6 +134,15 @@ class DashboardService:
             resp.set_cookie("ns_dash_token", token, httponly=True, samesite="Lax")
             return resp
 
+        @app.post("/api/auth/logout")
+        def logout():
+            token = request.cookies.get("ns_dash_token", "")
+            if token:
+                self.db.delete_session(token)
+            resp = jsonify({"ok": True})
+            resp.delete_cookie("ns_dash_token")
+            return resp
+
         @app.get("/api/overview")
         def overview():
             if not require_session():
@@ -143,6 +153,7 @@ class DashboardService:
                     "bandwidth": self.bandwidth.sample(),
                     "network": self.net_monitor.get_snapshot(),
                     "logs": get_recent_logs(60),
+                    "config": self.config_manager.get_all(),
                 }
             )
 
@@ -150,21 +161,57 @@ class DashboardService:
         def server_action(name: str, action: str):
             if not require_session():
                 return jsonify({"detail": "Authentication required."}), 401
-            if action == "start":
-                if name == "tunnel":
-                    url = self.server_manager.start_public_tunnel()
-                    return jsonify({"ok": True, "public_url": url, "qr": generate_qr_data_url(url) if url else None})
-                self.server_manager.start_server(name)
-            elif action == "stop":
-                if name == "tunnel":
-                    self.server_manager.stop_public_tunnel()
+            try:
+                if name == "all" and action == "start":
+                    self.server_manager.start_all()
+                elif name == "all" and action == "stop":
+                    self.server_manager.stop_all()
+                elif action == "start":
+                    if name == "tunnel":
+                        body = request.get_json(silent=True) or {}
+                        localhost_only = bool(body.get("localhost_only", False))
+                        url = self.server_manager.start_public_tunnel(localhost_only=localhost_only)
+                        qr = generate_qr_data_url(url) if url else None
+                        return jsonify(
+                            {
+                                "ok": bool(url),
+                                "public_url": url,
+                                "qr": qr,
+                                "servers": self.server_manager.get_all_statuses(),
+                            }
+                        )
+                    self.server_manager.start_server(name)
+                elif action == "stop":
+                    if name == "tunnel":
+                        self.server_manager.stop_public_tunnel()
+                    else:
+                        self.server_manager.stop_server(name)
+                elif action == "restart":
+                    self.server_manager.restart_server(name)
                 else:
-                    self.server_manager.stop_server(name)
-            elif action == "restart":
-                self.server_manager.restart_server(name)
-            else:
-                return jsonify({"detail": "Unsupported action"}), 400
-            return jsonify({"ok": True, "servers": self.server_manager.get_all_statuses()})
+                    return jsonify({"detail": "Unsupported action"}), 400
+                return jsonify({"ok": True, "servers": self.server_manager.get_all_statuses()})
+            except Exception as exc:
+                return jsonify({"detail": str(exc), "servers": self.server_manager.get_all_statuses()}), 400
+
+        @app.post("/api/servers/<name>/config")
+        def update_server_config(name: str):
+            if not require_session():
+                return jsonify({"detail": "Authentication required."}), 401
+            body = request.get_json(silent=True) or {}
+            key = name.lower()
+            if key not in {"http", "ftp", "sftp", "webdav"}:
+                return jsonify({"detail": "Invalid server name"}), 400
+            patch = {}
+            if "port" in body:
+                port = int(body["port"])
+                if not (1024 <= port <= 65535):
+                    return jsonify({"detail": "Non-root port must be between 1024 and 65535"}), 400
+                patch["port"] = port
+            if "require_auth" in body:
+                patch["require_auth"] = bool(body["require_auth"])
+            self.config_manager.update({"servers": {key: patch}})
+            return jsonify({"ok": True, "config": self.config_manager.get_all()})
 
         @app.get("/api/files")
         def list_files():
@@ -172,7 +219,21 @@ class DashboardService:
                 return jsonify({"detail": "Authentication required."}), 401
             rel = request.args.get("path", "")
             q = request.args.get("q", "")
-            return jsonify({"items": self.file_manager.list_dir(rel, q), "root": str(self.file_manager.root)})
+            try:
+                return jsonify({"items": self.file_manager.list_dir(rel, q), "root": str(self.file_manager.root)})
+            except Exception as exc:
+                return jsonify({"detail": str(exc)}), 400
+
+        @app.post("/api/files/folder")
+        def create_folder():
+            if not require_session():
+                return jsonify({"detail": "Authentication required."}), 401
+            body = request.get_json(silent=True) or {}
+            try:
+                entry = self.file_manager.create_folder(body.get("path", ""), body.get("name", ""))
+                return jsonify({"ok": True, "folder": entry})
+            except Exception as exc:
+                return jsonify({"detail": str(exc)}), 400
 
         @app.post("/api/files/upload")
         def upload_file():
@@ -183,7 +244,10 @@ class DashboardService:
                 return jsonify({"detail": "Missing file"}), 400
             data = uploaded.read()
             rel = request.form.get("path", "")
-            saved = self.file_manager.save_upload(rel, uploaded.filename or "upload.bin", data)
+            try:
+                saved = self.file_manager.save_upload(rel, uploaded.filename or "upload.bin", data)
+            except Exception as exc:
+                return jsonify({"detail": str(exc)}), 400
             ip = request.remote_addr or "127.0.0.1"
             self.bandwidth.record_upload(len(data))
             self.history.log("Dashboard", "upload", saved["name"], len(data), ip)
@@ -194,34 +258,128 @@ class DashboardService:
             if not require_session():
                 return jsonify({"detail": "Authentication required."}), 401
             rel = request.args.get("path", "")
-            fp = self.file_manager.get_file_path(rel)
+            try:
+                fp = self.file_manager.get_file_path(rel)
+            except Exception as exc:
+                return jsonify({"detail": str(exc)}), 404
             size = fp.stat().st_size
             ip = request.remote_addr or "127.0.0.1"
             self.bandwidth.record_download(size)
             self.history.log("Dashboard", "download", fp.name, size, ip)
             return send_file(str(fp), as_attachment=True, download_name=fp.name)
 
-        @app.get("/api/analyzer/dns")
-        def dns_lookup():
+        @app.post("/api/files/rename")
+        def rename_file():
             if not require_session():
                 return jsonify({"detail": "Authentication required."}), 401
-            domain = request.args.get("domain", "")
-            return jsonify(NetworkAnalyzer.dns_lookup(domain))
+            body = request.get_json(silent=True) or {}
+            try:
+                updated = self.file_manager.rename(body.get("path", ""), body.get("new_name", ""))
+                return jsonify({"ok": True, "item": updated})
+            except Exception as exc:
+                return jsonify({"detail": str(exc)}), 400
 
-        @app.get("/api/analyzer/tcp")
-        def tcp_test():
+        @app.delete("/api/files")
+        def delete_file():
             if not require_session():
                 return jsonify({"detail": "Authentication required."}), 401
-            host = request.args.get("host", "")
-            port = int(request.args.get("port", 443))
-            return jsonify(NetworkAnalyzer.tcp_connect_test(host, port))
+            rel = request.args.get("path", "")
+            try:
+                self.file_manager.delete(rel)
+                return jsonify({"ok": True})
+            except Exception as exc:
+                return jsonify({"detail": str(exc)}), 400
+
+        @app.get("/api/qr")
+        def qr_code():
+            if not require_session():
+                return jsonify({"detail": "Authentication required."}), 401
+            url = request.args.get("url", "").strip()
+            if not url:
+                return jsonify({"detail": "Missing url"}), 400
+            return jsonify({"data_url": generate_qr_data_url(url)})
+
+        @app.get("/api/network/monitor")
+        def net_monitor():
+            if not require_session():
+                return jsonify({"detail": "Authentication required."}), 401
+            return jsonify(self.net_monitor.get_snapshot())
+
+        @app.post("/api/analyzer/<tool>")
+        def run_analyzer(tool: str):
+            if not require_session():
+                return jsonify({"detail": "Authentication required."}), 401
+            try:
+                if tool == "pcap":
+                    up = request.files.get("pcap")
+                    if not up:
+                        return jsonify({"detail": "Missing .pcap file"}), 400
+                    with tempfile.NamedTemporaryFile(suffix=".pcap") as tmp:
+                        tmp.write(up.read())
+                        tmp.flush()
+                        return jsonify(NetworkAnalyzer.analyze_pcap(Path(tmp.name)))
+                body = request.get_json(silent=True) or {}
+                if tool == "dns":
+                    return jsonify(NetworkAnalyzer.dns_lookup(body.get("domain", "")))
+                if tool == "ping":
+                    return jsonify(NetworkAnalyzer.ping(body.get("host", ""), int(body.get("count", 4))))
+                if tool == "headers":
+                    return jsonify(NetworkAnalyzer.check_http_headers(body.get("url", "")))
+                if tool == "ssl":
+                    return jsonify(NetworkAnalyzer.inspect_ssl(body.get("host", ""), int(body.get("port", 443))))
+                if tool == "tcp":
+                    return jsonify(NetworkAnalyzer.tcp_connect_test(body.get("host", ""), int(body.get("port", 443))))
+                return jsonify({"detail": "Unknown analyzer tool"}), 400
+            except Exception as exc:
+                return jsonify({"detail": str(exc)}), 400
+
+        @app.get("/api/bandwidth")
+        def bandwidth_stats():
+            if not require_session():
+                return jsonify({"detail": "Authentication required."}), 401
+            return jsonify(self.bandwidth.sample())
 
         @app.get("/api/history")
         def history_list():
             if not require_session():
                 return jsonify({"detail": "Authentication required."}), 401
             protocol = request.args.get("protocol", "all")
-            return jsonify({"items": self.history.list(limit=100, protocol=protocol)})
+            return jsonify({"items": self.history.list(limit=150, protocol=protocol)})
+
+        @app.get("/api/settings")
+        def get_settings():
+            if not require_session():
+                return jsonify({"detail": "Authentication required."}), 401
+            return jsonify(self.config_manager.get_all())
+
+        @app.post("/api/settings")
+        def save_settings():
+            if not require_session():
+                return jsonify({"detail": "Authentication required."}), 401
+            body = request.get_json(silent=True) or {}
+            patch = {}
+            if "shared_dir" in body and str(body["shared_dir"]).strip():
+                patch["shared_dir"] = str(body["shared_dir"]).strip()
+            if "allow_uploads" in body:
+                patch["allow_uploads"] = bool(body["allow_uploads"])
+            if "max_upload_mb" in body:
+                patch["max_upload_mb"] = max(1, min(int(body["max_upload_mb"]), 2048))
+            if "session_ttl_minutes" in body:
+                patch["session_ttl_minutes"] = max(5, min(int(body["session_ttl_minutes"]), 1440))
+            updated = self.config_manager.update(patch)
+            return jsonify({"ok": True, "config": updated})
+
+        @app.post("/api/settings/password")
+        def change_password():
+            sess = require_session()
+            if not sess:
+                return jsonify({"detail": "Authentication required."}), 401
+            body = request.get_json(silent=True) or {}
+            new_pw = str(body.get("new_password", ""))
+            if len(new_pw) < 4:
+                return jsonify({"detail": "Password must be at least 4 characters."}), 400
+            self.db.upsert_user(sess["username"], hash_password(new_pw), "admin")
+            return jsonify({"ok": True})
 
         return app
 

@@ -2,25 +2,48 @@
 {% block title %}{{ app_name }} v{{ version }} — Dashboard{% endblock %}
 {% block content %}
 <div class="dash-shell" data-csrf="{{ csrf_token }}">
-  <aside class="sidebar">
-    <div class="brand">{{ app_name }}</div>
+  <div id="mobileOverlay" class="mobile-overlay" hidden></div>
+  <aside id="sidebar" class="sidebar">
+    <div class="brand-wrap">
+      <div>
+        <div class="brand">{{ app_name }}</div>
+        <div class="brand-sub">v{{ version }} · Termux</div>
+      </div>
+      <button id="closeNavBtn" class="icon-btn mobile-only" aria-label="Close Menu">✕</button>
+    </div>
     <nav class="nav">
       <button class="nav-btn active" data-section="overview">Overview</button>
       <button class="nav-btn" data-section="files">File Manager</button>
-      <button class="nav-btn" data-section="servers">Servers</button>
+      <button class="nav-btn" data-section="ftp">FTP Server</button>
+      <button class="nav-btn" data-section="sftp">SFTP Server</button>
+      <button class="nav-btn" data-section="http">HTTP Server</button>
+      <button class="nav-btn" data-section="webdav">WebDAV Server</button>
       <button class="nav-btn" data-section="tunnel">Public Access</button>
       <button class="nav-btn" data-section="network">Network Monitor</button>
+      <button class="nav-btn" data-section="analyzer">Network Analyzer</button>
+      <button class="nav-btn" data-section="bandwidth">Bandwidth Monitor</button>
       <button class="nav-btn" data-section="history">Transfer History</button>
+      <button class="nav-btn" data-section="settings">Settings</button>
     </nav>
+    <div class="sidebar-footer">
+      <button id="logoutBtn" class="btn-secondary full-width">Sign Out</button>
+    </div>
   </aside>
+
   <main class="content">
     <header class="topbar">
-      <h2 id="sectionTitle">Overview</h2>
+      <div class="topbar-left">
+        <button id="openNavBtn" class="icon-btn mobile-only" aria-label="Open Menu">☰</button>
+        <h2 id="sectionTitle">Overview</h2>
+      </div>
       <div class="actions">
-        <button onclick="refreshOverview()">Refresh</button>
+        <button id="startAllBtn" class="btn-primary">Start All</button>
+        <button id="stopAllBtn" class="btn-secondary">Stop All</button>
+        <button id="refreshBtn" class="btn-secondary">Refresh</button>
       </div>
     </header>
-    <section id="panelContainer" class="panel-grid"></section>
+    <div id="noticeBanner" class="notice-banner" hidden></div>
+    <section id="panelContainer" class="panel-root"></section>
   </main>
 </div>
 {% endblock %}
