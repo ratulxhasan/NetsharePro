@@ -782,35 +782,87 @@ async function startServer() {
     }
     const rel = String(req.query.path || '');
     const q = String(req.query.q || '');
+    const media = String(req.query.media || 'all').toLowerCase();
+    const isPhoto = (n: string) => /\.(jpg|jpeg|png|gif|webp|heic|heif|bmp|avif)$/i.test(n);
+    const isVideo = (n: string) => /\.(mp4|mkv|mov|webm|avi|3gp|m4v)$/i.test(n);
+    const isAudio = (n: string) => /\.(mp3|m4a|wav|ogg|flac|aac|opus)$/i.test(n);
     try {
-      const items = listDirEntries(rel, q);
+      const allItems = listDirEntries(rel, q);
+      const items =
+        media === 'all'
+          ? allItems
+          : allItems.filter((it) => {
+              if (it.isDir) return false;
+              if (media === 'photo') return isPhoto(it.name);
+              if (media === 'video') return isVideo(it.name);
+              if (media === 'audio') return isAudio(it.name);
+              return true;
+            });
+
       const rows = items
         .map((it) => {
           const safeName = escapeHtml(it.name);
-          const safeHref = it.isDir
-            ? `/share?path=${encodeURIComponent(it.path)}`
-            : `/share/download?path=${encodeURIComponent(it.path)}`;
+          const enc = encodeURIComponent(it.path);
           const size = it.isDir ? 'Folder' : `${it.size.toLocaleString()} B`;
-          return `<tr><td><a href="${safeHref}">${it.isDir ? '📁' : '📄'} ${safeName}</a></td><td>${size}</td><td>${escapeHtml(it.modified.slice(0, 19).replace('T', ' '))}</td></tr>`;
+          if (it.isDir) {
+            return `<tr><td><a href="/share?path=${enc}&media=${encodeURIComponent(media)}">📁 ${safeName}</a></td><td>${size}</td><td>${escapeHtml(it.modified.slice(0, 19).replace('T', ' '))}</td><td style="text-align:right"><a class="btn-link" href="/share?path=${enc}">Open</a></td></tr>`;
+          }
+          const isMedia = isPhoto(it.name) || isVideo(it.name) || isAudio(it.name);
+          const icon = isPhoto(it.name) ? '🖼️' : isVideo(it.name) ? '🎬' : isAudio(it.name) ? '🎵' : '📄';
+          const previewBtn = isMedia ? `<a class="btn-link" href="/share/preview?path=${enc}" target="_blank">View</a> ` : '';
+          return `<tr><td><a href="/share/download?path=${enc}">${icon} ${safeName}</a></td><td>${size}</td><td>${escapeHtml(it.modified.slice(0, 19).replace('T', ' '))}</td><td style="text-align:right;white-space:nowrap">${previewBtn}<a class="btn-dl" href="/share/download?path=${enc}">Download</a></td></tr>`;
         })
         .join('');
 
+      const tabs = [
+        ['all', 'All Files'],
+        ['photo', 'Photos'],
+        ['video', 'Videos'],
+        ['audio', 'Audio'],
+      ]
+        .map(
+          ([k, label]) =>
+            `<a class="tab ${media === k ? 'active' : ''}" href="/share?path=${encodeURIComponent(rel)}&media=${k}&q=${encodeURIComponent(q)}">${label}</a>`
+        )
+        .join('');
+
       res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NetShare Pro — Shared Files</title>
+<title>NetShare Pro — Shared Media & Files</title>
 <style>body{font-family:system-ui,sans-serif;background:#090d16;color:#f1f5f9;margin:0;padding:20px}
-.wrap{max-width:920px;margin:0 auto}.bar{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}
+.wrap{max-width:960px;margin:0 auto}.bar{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.tab{padding:7px 12px;border-radius:8px;background:#111827;border:1px solid #1e293b;color:#94a3b8;font-size:13px}.tab.active{background:#4f46e5;border-color:#4f46e5;color:#fff}
 input,button{padding:9px 12px;border-radius:8px;border:1px solid #334155;background:#111827;color:#f1f5f9}
 button{background:#4f46e5;border-color:#4f46e5;cursor:pointer;font-weight:600}
 table{width:100%;border-collapse:collapse;background:#111827;border:1px solid #1e293b}
 th,td{padding:11px 14px;border-bottom:1px solid #1e293b;text-align:left;font-size:14px}
-a{color:#818cf8;text-decoration:none}</style></head><body><div class="wrap">
-<h1>NetShare Pro · HTTP File Sharing</h1>
-<div class="bar"><form method="get" action="/share" style="display:flex;gap:8px"><input type="hidden" name="path" value="${escapeHtml(rel)}">
-<input type="search" name="q" value="${escapeHtml(q)}" placeholder="Search files..."><button type="submit">Search</button></form>
-<form method="post" action="/share/upload" enctype="multipart/form-data" style="display:flex;gap:8px"><input type="hidden" name="path" value="${escapeHtml(rel)}">
-<input type="file" name="file" required><button type="submit">Upload</button></form></div>
-<table><thead><tr><th>Name</th><th>Size</th><th>Modified</th></tr></thead><tbody>${rows || '<tr><td colspan="3">Empty folder</td></tr>'}</tbody></table>
+a{color:#818cf8;text-decoration:none}.btn-dl{padding:5px 10px;background:#4f46e5;color:#fff;border-radius:6px;font-size:12px}.btn-link{padding:5px 10px;background:#1e293b;color:#e2e8f0;border-radius:6px;font-size:12px}</style></head><body><div class="wrap">
+<h1>NetShare Pro · Shared Media & Files</h1>
+<div class="tabs">${tabs}</div>
+<div class="bar"><form method="get" action="/share" style="display:flex;gap:8px"><input type="hidden" name="path" value="${escapeHtml(rel)}"><input type="hidden" name="media" value="${escapeHtml(media)}">
+<input type="search" name="q" value="${escapeHtml(q)}" placeholder="Search photos, videos, files..."><button type="submit">Search</button></form></div>
+<table><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th style="text-align:right">Action</th></tr></thead><tbody>${rows || '<tr><td colspan="4">Empty folder</td></tr>'}</tbody></table>
 </div></body></html>`);
+    } catch (err: unknown) {
+      res.status(400).send(escapeHtml((err as Error).message));
+    }
+  });
+
+  app.get('/share/preview', (req, res) => {
+    if (!protocols.isHttpEnabled()) {
+      res.status(503).send('HTTP File Sharing Server is stopped.');
+      return;
+    }
+    if (store.getConfig().servers.http.requireAuth) {
+      const user = checkBasicAuth(req, res);
+      if (!user) return;
+    }
+    try {
+      const full = store.resolveSafePath(String(req.query.path || ''));
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+        res.status(404).send('File not found.');
+        return;
+      }
+      res.sendFile(full);
     } catch (err: unknown) {
       res.status(400).send(escapeHtml((err as Error).message));
     }
@@ -833,32 +885,6 @@ a{color:#818cf8;text-decoration:none}</style></head><body><div class="wrap">
       }
       store.recordTransfer('HTTP', 'download', path.basename(full), fs.statSync(full).size, getClientIp(req));
       res.download(full, path.basename(full));
-    } catch (err: unknown) {
-      res.status(400).send(escapeHtml((err as Error).message));
-    }
-  });
-
-  app.post('/share/upload', upload.single('file'), (req, res) => {
-    if (!protocols.isHttpEnabled()) {
-      res.status(503).send('HTTP File Sharing Server is stopped.');
-      return;
-    }
-    if (store.getConfig().servers.http.requireAuth) {
-      const user = checkBasicAuth(req, res);
-      if (!user) return;
-    }
-    if (!store.getConfig().allowUploads || !req.file) {
-      res.status(403).send('Uploads disabled or missing file.');
-      return;
-    }
-    try {
-      const rel = String(req.body?.path || '');
-      const safeName = path.basename(req.file.originalname).trim();
-      const dest = store.resolveSafePath(rel ? `${rel}/${safeName}` : safeName);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, req.file.buffer);
-      store.recordTransfer('HTTP', 'upload', safeName, req.file.size, getClientIp(req));
-      res.redirect(`/share?path=${encodeURIComponent(rel)}`);
     } catch (err: unknown) {
       res.status(400).send(escapeHtml((err as Error).message));
     }

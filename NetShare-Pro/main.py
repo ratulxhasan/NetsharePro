@@ -102,7 +102,8 @@ def handle_protocol_menu(name: str, srv_mgr: ServerManager, cfg: ConfigManager) 
     console.print(
         f"\n[bold]{name.upper()} Server[/bold] — Running: {status['running']} · Bind: {status['host']}:{status['port']}"
     )
-    action = Prompt.ask("Action", choices=["start", "stop", "port", "back"], default="back")
+    choices = ["start", "stop", "port", "auth", "back"] if name in {"http", "webdav"} else ["start", "stop", "port", "back"]
+    action = Prompt.ask("Action", choices=choices, default="back")
     if action == "start":
         srv_mgr.start_server(name)
         scheme = "ftp" if name == "ftp" else "sftp" if name == "sftp" else "http"
@@ -113,6 +114,10 @@ def handle_protocol_menu(name: str, srv_mgr: ServerManager, cfg: ConfigManager) 
         new_port = IntPrompt.ask("New port", default=int(status["port"]))
         cfg.update({"servers": {name: {"port": new_port}}})
         console.print(f"Updated {name} port to {new_port}.")
+    elif action == "auth":
+        req_auth = Confirm.ask("Require username/password login for visitors?", default=True)
+        cfg.update({"servers": {name: {"require_auth": req_auth}}})
+        console.print(f"Updated {name} require_auth = {req_auth}.")
 
 
 def main() -> None:
@@ -240,12 +245,26 @@ def main() -> None:
                 if bind_lan:
                     print_lan_share_endpoints("http", int(port))
             elif choice == "12":
+                from config import STORAGE_PRESETS
+
                 cur_dir = cfg.get("shared_dir")
-                new_dir = Prompt.ask("Shared directory", default=cur_dir)
+                console.print(f"\nCurrent Shared Directory: [cyan]{cur_dir}[/cyan]")
+                console.print("Presets: [1] NetShare Folder  [2] All Phone Storage (Photos/Videos/Downloads)  [3] DCIM (Camera)  [4] Pictures  [5] Movies  [6] Download  [7] Custom")
+                preset_choice = Prompt.ask("Choose storage preset", choices=["1", "2", "3", "4", "5", "6", "7"], default="1")
+                preset_map = {
+                    "1": STORAGE_PRESETS["netshare"],
+                    "2": STORAGE_PRESETS["all_shared"],
+                    "3": STORAGE_PRESETS["dcim"],
+                    "4": STORAGE_PRESETS["pictures"],
+                    "5": STORAGE_PRESETS["movies"],
+                    "6": STORAGE_PRESETS["download"],
+                }
+                new_dir = preset_map[preset_choice] if preset_choice in preset_map else Prompt.ask("Custom directory path", default=cur_dir)
                 max_mb = IntPrompt.ask("Max upload MB", default=int(cfg.get("max_upload_mb", 250)))
-                allow_up = Confirm.ask("Allow file uploads?", default=bool(cfg.get("allow_uploads", True)))
-                cfg.update({"shared_dir": new_dir, "max_upload_mb": max_mb, "allow_uploads": allow_up})
-                console.print("[green]Settings updated.[/green]")
+                allow_up = Confirm.ask("Allow admin file uploads?", default=bool(cfg.get("allow_uploads", True)))
+                visitor_ro = Confirm.ask("Keep visitor HTTP sharing read-only (download only, no upload/delete)?", default=bool(cfg.get("visitor_read_only", True)))
+                cfg.update({"shared_dir": new_dir, "max_upload_mb": max_mb, "allow_uploads": allow_up, "visitor_read_only": visitor_ro})
+                console.print(f"[green]Settings updated. Active shared path: {new_dir}[/green]")
             elif choice == "13":
                 act = Prompt.ask("Server Manager", choices=["status", "start-all", "stop-all", "logs", "back"], default="status")
                 if act == "status":

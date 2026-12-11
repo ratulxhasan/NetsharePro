@@ -375,11 +375,12 @@ async function renderProtocol(container, proto, overview) {
     </div>
     <div class="panel-grid">
       <form id="srvCfgForm" class="card">
-        <h3>Port Configuration</h3>
+        <h3>Port & Visitor Access</h3>
         <label>Port (1024-65535)
           <input id="srvPortInput" type="number" min="1024" max="65535" value="${esc(info.port)}">
         </label>
-        <button type="submit">Save Port</button>
+        ${(proto === "http" || proto === "webdav") ? `<label class="row-gap" style="cursor:pointer"><input id="srvAuthCheck" type="checkbox" ${(overview.config?.servers?.[proto]?.require_auth ?? true) ? "checked" : ""}> Require Username/Password Login</label>` : ""}
+        <button type="submit">Save Configuration</button>
       </form>
       <div class="card">
         <h3>Wi-Fi / Hotspot / LAN Endpoints</h3>
@@ -392,13 +393,16 @@ async function renderProtocol(container, proto, overview) {
   document.getElementById("srvCfgForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const port = Number(document.getElementById("srvPortInput")?.value);
+    const authEl = document.getElementById("srvAuthCheck");
+    const payload = { port };
+    if (authEl) payload.require_auth = authEl.checked;
     try {
       await apiJson(`/api/servers/${proto}/config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ port }),
+        body: JSON.stringify(payload),
       });
-      showNotice("Port updated. Restart server to apply.", "success");
+      showNotice("Configuration updated. Restart server to apply port changes.", "success");
       await renderCurrentSection();
     } catch (err) {
       showNotice(err.message, "error");
@@ -543,19 +547,40 @@ async function renderHistory(container) {
   `;
 }
 
-function renderSettings(container, cfg) {
+async function renderSettings(container, cfg) {
+  const fullCfg = await apiJson("/api/settings").catch(() => cfg);
+  const presets = fullCfg.storage_presets || {};
+  const presetBtns = [
+    ["all_shared", "All Phone Storage (Photos/Videos/Files)"],
+    ["dcim", "DCIM (Camera)"],
+    ["pictures", "Pictures"],
+    ["movies", "Movies / Videos"],
+    ["download", "Downloads"],
+    ["netshare", "NetShare Folder"],
+  ]
+    .filter(([k]) => presets[k])
+    .map(
+      ([k, label]) =>
+        `<button type="button" class="btn-secondary btn-sm" onclick="applyStoragePreset('${esc(presets[k])}')">${esc(label)}</button>`
+    )
+    .join("");
+
   container.innerHTML = `
     <div class="panel-grid">
       <form id="settingsForm" class="card">
-        <h3>Storage & Upload Policy</h3>
+        <h3>Phone Storage & Visitor Sharing Policy</h3>
+        ${presetBtns ? `<div style="margin-bottom:12px"><div class="muted" style="margin-bottom:6px">1-Click Storage Presets (Android Termux):</div><div class="row-gap">${presetBtns}</div></div>` : ""}
         <label>Shared Directory
-          <input id="setSharedDir" type="text" value="${esc(cfg.shared_dir)}">
+          <input id="setSharedDir" type="text" value="${esc(fullCfg.shared_dir)}">
         </label>
         <label>Max Upload Size (MB)
-          <input id="setMaxMb" type="number" min="1" max="2048" value="${esc(cfg.max_upload_mb)}">
+          <input id="setMaxMb" type="number" min="1" max="2048" value="${esc(fullCfg.max_upload_mb)}">
         </label>
         <label class="row-gap" style="cursor:pointer">
-          <input id="setAllowUp" type="checkbox" ${cfg.allow_uploads ? "checked" : ""}> Allow File Uploads
+          <input id="setAllowUp" type="checkbox" ${fullCfg.allow_uploads ? "checked" : ""}> Allow Admin File Uploads
+        </label>
+        <label class="row-gap" style="cursor:pointer">
+          <input id="setVisitorRo" type="checkbox" ${fullCfg.visitor_read_only !== false ? "checked" : ""}> Visitor Download-Only Mode (block visitor uploads/edits)
         </label>
         <button type="submit">Save Settings</button>
       </form>
@@ -579,6 +604,7 @@ function renderSettings(container, cfg) {
           shared_dir: document.getElementById("setSharedDir").value,
           max_upload_mb: Number(document.getElementById("setMaxMb").value),
           allow_uploads: document.getElementById("setAllowUp").checked,
+          visitor_read_only: document.getElementById("setVisitorRo").checked,
         }),
       });
       showNotice("Settings saved.", "success");
@@ -601,4 +627,9 @@ function renderSettings(container, cfg) {
       showNotice(err.message, "error");
     }
   });
+}
+
+function applyStoragePreset(dirPath) {
+  const input = document.getElementById("setSharedDir");
+  if (input) input.value = dirPath;
 }

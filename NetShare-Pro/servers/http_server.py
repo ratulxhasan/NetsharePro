@@ -1,4 +1,4 @@
-"""Browser-based HTTP File Sharing Server powered by Flask + Cheroot (pure Python for Termux)."""
+"""Browser-based HTTP File Sharing Server powered by Flask + Cheroot (visitor-safe download & media portal)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import html
 import logging
 import threading
 import time
+import urllib.parse
 from typing import Optional
 
 from core.config_manager import ConfigManager
@@ -18,8 +19,17 @@ from modules.transfer_history import TransferHistory
 logger = logging.getLogger("netshare.http")
 
 
+def _fmt_size(size: int) -> str:
+    val = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if val < 1024.0:
+            return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
+        val /= 1024.0
+    return f"{val:.1f} TB"
+
+
 class HTTPFileServer:
-    """Manages a Cheroot-hosted Flask file sharing portal."""
+    """Manages a Cheroot-hosted Flask visitor file & media sharing portal (no File Manager admin controls)."""
 
     def __init__(
         self,
@@ -57,7 +67,7 @@ class HTTPFileServer:
         def authenticate() -> Optional[str]:
             cfg = self.config_manager.get("servers", {}).get("http", {})
             if not cfg.get("require_auth", True):
-                return "guest"
+                return "visitor"
 
             client_ip = request.remote_addr or "unknown"
             token = request.cookies.get("ns_share_token") or request.args.get("token")
@@ -102,51 +112,114 @@ class HTTPFileServer:
 
             path = request.args.get("path", "")
             q = request.args.get("q", "")
+            media = request.args.get("media", "all")
+            read_only = bool(self.config_manager.get("visitor_read_only", True))
+            allow_uploads = bool(self.config_manager.get("allow_uploads", True)) and not read_only
+
             try:
-                items = self.file_manager.list_dir(path, q)
+                items = self.file_manager.list_dir(path, q, media)
             except FileNotFoundError:
                 abort(404, "Directory not found")
             except PermissionError:
                 abort(403, "Access denied")
 
+            parent_href = ""
+            if path:
+                parent_path = path.rsplit("/", 1)[0] if "/" in path else ""
+                parent_href = f"/?path={urllib.parse.quote(parent_path)}&media={urllib.parse.quote(media)}"
+
             rows_html = []
             for item in items:
-                icon = "📁" if item["is_dir"] else "📄"
+                mtype = item.get("media_type", "document")
+                icon = "📁" if item["is_dir"] else ("🖼️" if mtype == "photo" else ("🎬" if mtype == "video" else ("🎵" if mtype == "audio" else "📄")))
                 safe_name = html.escape(item["name"])
-                safe_path = html.escape(item["path"])
-                href = f"/?path={safe_path}" if item["is_dir"] else f"/download?path={safe_path}"
-                size_str = "-" if item["is_dir"] else f"{item['size']} B"
+                encoded_path = urllib.parse.quote(item["path"])
+                if item["is_dir"]:
+                    name_cell = f"{icon} <a href='/?path={encoded_path}&media={urllib.parse.quote(media)}'>{safe_name}</a>"
+                    action_cell = f"<a class='btn-link' href='/?path={encoded_path}'>Open</a>"
+                else:
+                    preview_link = (
+                        f"<a class='btn-link' href='/preview?path={encoded_path}' target='_blank'>View</a> "
+                        if mtype in {"photo", "video", "audio"}
+                        else ""
+                    )
+                    name_cell = f"{icon} <a href='/download?path={encoded_path}'>{safe_name}</a>"
+                    action_cell = f"{preview_link}<a class='btn-dl' href='/download?path={encoded_path}'>Download</a>"
+
+                size_str = "Folder" if item["is_dir"] else _fmt_size(int(item["size"]))
                 rows_html.append(
-                    f"<tr><td>{icon} <a href='{href}'>{safe_name}</a></td>"
-                    f"<td>{size_str}</td><td>{html.escape(item['modified'][:19])}</td></tr>"
+                    f"<tr><td>{name_cell}</td>"
+                    f"<td class='mono'>{size_str}</td>"
+                    f"<td class='mono'>{html.escape(item['modified'][:16].replace('T', ' '))}</td>"
+                    f"<td style='text-align:right;white-space:nowrap'>{action_cell}</td></tr>"
                 )
 
-            safe_q = html.escape(q)
-            safe_cur = html.escape(path)
+            filter_links = []
+            for key, label in (("all", "All Files"), ("photo", "Photos"), ("video", "Videos"), ("audio", "Audio")):
+                active = "active" if media == key else ""
+                filter_links.append(
+                    f"<a class='tab {active}' href='/?path={urllib.parse.quote(path)}&media={key}&q={urllib.parse.quote(q)}'>{label}</a>"
+                )
+
+            upload_form = (
+                f"""<form method="post" action="/upload" enctype="multipart/form-data" class="row">
+                <input type="hidden" name="path" value="{html.escape(path)}">
+                <input type="file" name="file" required>
+                <button type="submit">Upload</button></form>"""
+                if allow_uploads
+                else ""
+            )
+
             body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NetShare Pro — Shared Files</title>
+<title>NetShare Pro — Shared Media & Files</title>
 <style>
-body{{font-family:system-ui,sans-serif;background:#090d16;color:#e2e8f0;margin:0;padding:16px}}
-.wrap{{max-width:960px;margin:0 auto}}
-h1{{font-size:1.25rem;margin-bottom:12px}}
-form{{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}}
+body{{font-family:system-ui,-apple-system,sans-serif;background:#090d16;color:#e2e8f0;margin:0;padding:16px}}
+.wrap{{max-width:980px;margin:0 auto}}
+h1{{font-size:1.25rem;margin:0 0 4px}}
+.sub{{font-size:.82rem;color:#94a3b8;margin-bottom:14px}}
+.bar{{display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-bottom:14px}}
+.row{{display:flex;gap:8px;flex-wrap:wrap;align-items:center}}
+.tabs{{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}}
+.tab{{padding:7px 12px;border-radius:8px;background:#111827;border:1px solid #1e293b;color:#94a3b8;text-decoration:none;font-size:.82rem}}
+.tab.active{{background:#4f46e5;border-color:#4f46e5;color:#fff}}
 input,button{{padding:8px 12px;border-radius:8px;border:1px solid #334155;background:#111827;color:#f8fafc}}
-button{{background:#4f46e5;border-color:#4f46e5;cursor:pointer}}
-table{{width:100%;border-collapse:collapse;background:#111827;border:1px solid #1e293b;border-radius:8px}}
-th,td{{padding:10px 12px;text-align:left;border-bottom:1px solid #1e293b;font-size:.9rem}}
-a{{color:#818cf8;text-decoration:none}}
+button{{background:#4f46e5;border-color:#4f46e5;cursor:pointer;font-weight:600}}
+.table-wrap{{overflow-x:auto;background:#111827;border:1px solid #1e293b;border-radius:10px}}
+table{{width:100%;border-collapse:collapse}}
+th,td{{padding:10px 12px;text-align:left;border-bottom:1px solid #1e293b;font-size:.88rem}}
+th{{color:#94a3b8;font-size:.78rem}}
+a{{color:#a5b4fc;text-decoration:none}}
+.mono{{font-family:ui-monospace,monospace;font-size:.82rem}}
+.btn-dl{{display:inline-block;padding:5px 10px;background:#4f46e5;color:#fff;border-radius:6px;font-size:.78rem}}
+.btn-link{{display:inline-block;padding:5px 10px;background:#1e293b;color:#e2e8f0;border-radius:6px;font-size:.78rem}}
 </style></head><body><div class="wrap">
-<h1>NetShare Pro · Files ({html.escape(username)})</h1>
-<form method="get" action="/"><input type="hidden" name="path" value="{safe_cur}">
-<input type="search" name="q" value="{safe_q}" placeholder="Search files..."><button type="submit">Search</button></form>
-<form method="post" action="/upload" enctype="multipart/form-data">
-<input type="hidden" name="path" value="{safe_cur}"><input type="file" name="file" required>
-<button type="submit">Upload</button></form>
-<table><thead><tr><th>Name</th><th>Size</th><th>Modified</th></tr></thead>
-<tbody>{''.join(rows_html) or '<tr><td colspan="3">Empty folder</td></tr>'}</tbody></table>
+<h1>NetShare Pro · Shared Files & Media</h1>
+<div class="sub">Download-ready visitor view ({html.escape(username)}) · {html.escape(path or '/')}</div>
+<div class="tabs">{''.join(filter_links)}</div>
+<div class="bar">
+<form method="get" action="/" class="row"><input type="hidden" name="path" value="{html.escape(path)}"><input type="hidden" name="media" value="{html.escape(media)}">
+<input type="search" name="q" value="{html.escape(q)}" placeholder="Search photos, videos, files..."><button type="submit">Search</button>
+{f"<a class='btn-link' href='{parent_href}'>Back</a>" if parent_href else ""}
+</form>
+{upload_form}
+</div>
+<div class="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th style="text-align:right">Action</th></tr></thead>
+<tbody>{''.join(rows_html) or '<tr><td colspan="4">No matching files or folders found.</td></tr>'}</tbody></table></div>
 </div></body></html>"""
             return Response(body, mimetype="text/html")
+
+        @app.get("/preview")
+        def preview():
+            username = authenticate()
+            if not username:
+                return auth_challenge()
+            rel = request.args.get("path", "")
+            try:
+                file_path = self.file_manager.get_file_path(rel)
+            except (FileNotFoundError, PermissionError) as exc:
+                abort(404, str(exc))
+            return send_file(str(file_path), as_attachment=False, conditional=True)
 
         @app.get("/download")
         def download():
@@ -164,13 +237,15 @@ a{{color:#818cf8;text-decoration:none}}
             self.bandwidth.record_download(size)
             self.history.log("HTTP", "download", file_path.name, size, client_ip)
             self.db.log_access("http_download", client_ip, username, file_path.name)
-            return send_file(str(file_path), as_attachment=True, download_name=file_path.name)
+            return send_file(str(file_path), as_attachment=True, download_name=file_path.name, conditional=True)
 
         @app.post("/upload")
         def upload():
             username = authenticate()
             if not username:
                 return auth_challenge()
+            if bool(self.config_manager.get("visitor_read_only", True)):
+                abort(403, "Visitor read-only mode is enabled.")
             uploaded = request.files.get("file")
             rel = request.form.get("path", "")
             if not uploaded:
@@ -185,7 +260,7 @@ a{{color:#818cf8;text-decoration:none}}
             self.bandwidth.record_upload(len(content))
             self.history.log("HTTP", "upload", saved["name"], len(content), client_ip)
             self.db.log_access("http_upload", client_ip, username, saved["name"])
-            return redirect(f"/?path={rel}", code=303)
+            return redirect(f"/?path={urllib.parse.quote(rel)}", code=303)
 
         return app
 

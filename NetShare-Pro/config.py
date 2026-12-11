@@ -15,16 +15,27 @@ LOGS_DIR = Path(os.environ.get("NETSHARE_LOGS_DIR", BASE_DIR / "logs"))
 CONFIG_FILE = DATA_DIR / "config.json"
 DB_FILE = DATA_DIR / "netshare.db"
 
+SHARED_STORAGE_ROOT = Path.home() / "storage" / "shared"
 DEFAULT_SHARED_DIR = Path(
     os.environ.get(
         "NETSHARE_SHARED_DIR",
-        str(Path.home() / "storage" / "shared" / "NetShare"),
+        str(SHARED_STORAGE_ROOT / "NetShare"),
     )
 )
+
+STORAGE_PRESETS = {
+    "netshare": str(SHARED_STORAGE_ROOT / "NetShare"),
+    "all_shared": str(SHARED_STORAGE_ROOT),
+    "dcim": str(SHARED_STORAGE_ROOT / "DCIM"),
+    "pictures": str(SHARED_STORAGE_ROOT / "Pictures"),
+    "movies": str(SHARED_STORAGE_ROOT / "Movies"),
+    "download": str(SHARED_STORAGE_ROOT / "Download"),
+}
 
 DEFAULT_CONFIG = {
     "shared_dir": str(DEFAULT_SHARED_DIR),
     "allow_uploads": True,
+    "visitor_read_only": True,
     "max_upload_mb": 250,
     "session_ttl_minutes": 120,
     "login_rate_limit_max": 5,

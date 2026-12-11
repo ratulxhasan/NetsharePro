@@ -28,6 +28,23 @@ class TestFileManager(unittest.TestCase):
             fm.delete("photos/renamed.txt")
             self.assertEqual(fm.list_dir("photos"), [])
 
+    def test_media_classification_and_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = ConfigManager(tmp_path / "config.json")
+            shared = tmp_path / "shared"
+            cfg.update({"shared_dir": str(shared), "allow_uploads": True})
+            fm = FileManager(cfg)
+
+            fm.save_upload("DCIM", "holiday.jpg", b"jpgbytes")
+            fm.save_upload("Movies", "clip.mp4", b"mp4bytes")
+            fm.save_upload("Docs", "notes.pdf", b"pdfbytes")
+
+            photos = fm.list_dir("", media_filter="photo")
+            self.assertEqual([p["name"] for p in photos], ["holiday.jpg"])
+            videos = fm.list_dir("", media_filter="video")
+            self.assertEqual([v["name"] for v in videos], ["clip.mp4"])
+
 
 if __name__ == "__main__":
     unittest.main()

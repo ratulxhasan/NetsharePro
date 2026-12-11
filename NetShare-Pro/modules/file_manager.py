@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import mimetypes
 import os
 import shutil
 from pathlib import Path
@@ -10,6 +11,23 @@ from typing import Any, Dict, List
 
 from core.config_manager import ConfigManager
 from core.security import resolve_safe_path
+
+_PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".avif"}
+_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".3gp", ".m4v"}
+_AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus"}
+
+
+def classify_media(filename: str, is_dir: bool) -> str:
+    if is_dir:
+        return "folder"
+    ext = Path(filename).suffix.lower()
+    if ext in _PHOTO_EXTS:
+        return "photo"
+    if ext in _VIDEO_EXTS:
+        return "video"
+    if ext in _AUDIO_EXTS:
+        return "audio"
+    return "document"
 
 
 class FileManager:
@@ -25,28 +43,61 @@ class FileManager:
     def _entry_dict(self, item: Path) -> Dict[str, Any]:
         stat = item.stat()
         rel = item.relative_to(self.root).as_posix()
+        is_dir = item.is_dir()
+        mime, _ = mimetypes.guess_type(item.name)
         return {
             "name": item.name,
             "path": rel,
-            "is_dir": item.is_dir(),
-            "size": 0 if item.is_dir() else stat.st_size,
+            "is_dir": is_dir,
+            "size": 0 if is_dir else stat.st_size,
+            "media_type": classify_media(item.name, is_dir),
+            "mime": mime or "application/octet-stream",
             "modified": dt.datetime.fromtimestamp(stat.st_mtime, tz=dt.timezone.utc).isoformat(),
         }
 
-    def list_dir(self, rel_path: str = "", search: str = "") -> List[Dict[str, Any]]:
+    def list_dir(self, rel_path: str = "", search: str = "", media_filter: str = "all") -> List[Dict[str, Any]]:
         target = resolve_safe_path(self.root, rel_path)
         if not target.exists() or not target.is_dir():
             raise FileNotFoundError(f"Directory not found: {rel_path or '/'}")
 
         query = search.strip().lower()
+        m_filter = (media_filter or "all").strip().lower()
         entries: List[Dict[str, Any]] = []
-        if query:
-            for item in target.rglob("*"):
-                if query in item.name.lower():
-                    entries.append(self._entry_dict(item))
+
+        if query or m_filter in {"photo", "video", "audio"}:
+            stack = [target]
+            while stack and len(entries) < 500:
+                cur = stack.pop()
+                try:
+                    children = list(cur.iterdir())
+                except (PermissionError, OSError):
+                    continue
+                for item in children:
+                    # Skip Android scoped-storage restricted system folder if browsing shared root
+                    if item.name == "Android" and item.parent == self.root:
+                        continue
+                    try:
+                        is_dir = item.is_dir()
+                        if is_dir:
+                            stack.append(item)
+                        if query and query not in item.name.lower():
+                            continue
+                        if m_filter != "all":
+                            if is_dir or classify_media(item.name, False) != m_filter:
+                                continue
+                        entries.append(self._entry_dict(item))
+                    except (PermissionError, OSError):
+                        continue
         else:
-            for item in target.iterdir():
-                entries.append(self._entry_dict(item))
+            try:
+                children = list(target.iterdir())
+            except PermissionError as exc:
+                raise PermissionError("Permission denied on this Android directory.") from exc
+            for item in children:
+                try:
+                    entries.append(self._entry_dict(item))
+                except (PermissionError, OSError):
+                    continue
 
         entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
         return entries
@@ -55,7 +106,7 @@ class FileManager:
         clean_name = Path(folder_name).name.strip()
         if not clean_name or clean_name in {".", ".."}:
             raise ValueError("Invalid folder name.")
-        parent = resolve_safe_path(self.root, rel_parent)
+        resolve_safe_path(self.root, rel_parent)
         target = resolve_safe_path(self.root, f"{rel_parent}/{clean_name}" if rel_parent else clean_name)
         target.mkdir(parents=True, exist_ok=True)
         return self._entry_dict(target)

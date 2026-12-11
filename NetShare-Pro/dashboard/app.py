@@ -350,7 +350,11 @@ class DashboardService:
         def get_settings():
             if not require_session():
                 return jsonify({"detail": "Authentication required."}), 401
-            return jsonify(self.config_manager.get_all())
+            from config import STORAGE_PRESETS
+
+            cfg = self.config_manager.get_all()
+            cfg["storage_presets"] = STORAGE_PRESETS
+            return jsonify(cfg)
 
         @app.post("/api/settings")
         def save_settings():
@@ -362,6 +366,8 @@ class DashboardService:
                 patch["shared_dir"] = str(body["shared_dir"]).strip()
             if "allow_uploads" in body:
                 patch["allow_uploads"] = bool(body["allow_uploads"])
+            if "visitor_read_only" in body:
+                patch["visitor_read_only"] = bool(body["visitor_read_only"])
             if "max_upload_mb" in body:
                 patch["max_upload_mb"] = max(1, min(int(body["max_upload_mb"]), 2048))
             if "session_ttl_minutes" in body:
