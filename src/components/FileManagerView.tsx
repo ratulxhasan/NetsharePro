@@ -247,8 +247,13 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-10 text-center text-xs text-slate-400">
-                    No files or folders found in this location.
+                  <td colSpan={4} className="py-10 px-4 text-center text-xs text-slate-400 space-y-2">
+                    <div>
+                      No files or folders found inside <span className="font-mono text-slate-300">{sharedDir || 'data/NetShare'}</span>.
+                    </div>
+                    <div className="text-slate-500">
+                      Upload a file above or create a folder here. On your Android phone via Termux, switch Shared Directory in Settings to <span className="font-mono">~/storage/shared</span> (or <span className="font-mono">DCIM</span>) and ensure Termux has All Files Access.
+                    </div>
                   </td>
                 </tr>
               ) : (

@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict
 
-from config import CONFIG_FILE, DEFAULT_CONFIG
+from config import CONFIG_FILE, DEFAULT_CONFIG, SHARED_STORAGE_ROOT
 
 
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
@@ -19,6 +19,13 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
         else:
             merged[key] = value
     return merged
+
+
+def _dir_is_empty(path: Path) -> bool:
+    try:
+        return path.exists() and path.is_dir() and not any(path.iterdir())
+    except OSError:
+        return True
 
 
 class ConfigManager:
@@ -37,7 +44,15 @@ class ConfigManager:
             return cfg
         try:
             raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-            return _deep_merge(DEFAULT_CONFIG, raw)
+            merged = _deep_merge(DEFAULT_CONFIG, raw)
+            # Migrate old default empty ~/storage/shared/NetShare if phone shared root is accessible & non-empty
+            saved_dir = str(merged.get("shared_dir", ""))
+            legacy_netshare = str(Path.home() / "storage" / "shared" / "NetShare")
+            if saved_dir == legacy_netshare and _dir_is_empty(Path(saved_dir)):
+                if SHARED_STORAGE_ROOT.exists() and not _dir_is_empty(SHARED_STORAGE_ROOT):
+                    merged["shared_dir"] = str(SHARED_STORAGE_ROOT)
+                    self._write_file(merged)
+            return merged
         except Exception:
             cfg = copy.deepcopy(DEFAULT_CONFIG)
             self._write_file(cfg)
@@ -61,6 +76,26 @@ class ConfigManager:
             return copy.deepcopy(self._config)
 
     def get_shared_dir(self) -> Path:
-        path = Path(self.get("shared_dir")).expanduser().resolve()
-        path.mkdir(parents=True, exist_ok=True)
-        return path
+        raw_path = Path(self.get("shared_dir")).expanduser()
+        termux_shared = Path.home() / "storage" / "shared"
+        # Never create a fake regular directory over an unmounted ~/storage/shared symlink
+        if raw_path == termux_shared and not termux_shared.exists():
+            for fallback in (Path("/storage/emulated/0"), Path("/sdcard")):
+                if fallback.exists():
+                    return fallback.resolve()
+            return raw_path
+
+        try:
+            resolved = raw_path.resolve()
+        except OSError:
+            resolved = raw_path
+
+        if not resolved.exists():
+            # Avoid creating ~/storage/shared/<subpath> if ~/storage/shared isn't linked yet
+            if str(raw_path).startswith(str(termux_shared)) and not termux_shared.exists():
+                return resolved
+            try:
+                resolved.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+        return resolved

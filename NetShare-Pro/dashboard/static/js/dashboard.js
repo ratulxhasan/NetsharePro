@@ -212,6 +212,30 @@ async function renderFileManager(container) {
 
   const parentPath = currentFilePath.includes("/") ? currentFilePath.slice(0, currentFilePath.lastIndexOf("/")) : "";
 
+  const diag = data.diagnostics || {};
+  const presets = data.storage_presets || {};
+  const quickSwitch = [
+    ["all_shared", "All Phone Storage"],
+    ["dcim", "DCIM (Camera)"],
+    ["pictures", "Pictures"],
+    ["movies", "Movies / Videos"],
+    ["download", "Downloads"],
+  ]
+    .filter(([k]) => presets[k] && presets[k] !== data.root)
+    .map(
+      ([k, label]) =>
+        `<button type="button" class="btn-secondary btn-sm" onclick="applyStoragePreset('${esc(presets[k])}', true)">Switch to ${esc(label)}</button>`
+    )
+    .join("");
+
+  const emptyHintHtml =
+    items.length === 0
+      ? `<div class="card">
+          <p class="muted" style="margin:0 0 8px">${esc(diag.hint || "This folder is currently empty.")}</p>
+          ${quickSwitch ? `<div class="row-gap">${quickSwitch}</div>` : ""}
+        </div>`
+      : "";
+
   container.innerHTML = `
     <div class="card row-between">
       <div>
@@ -223,6 +247,7 @@ async function renderFileManager(container) {
         <button class="btn-secondary btn-sm" onclick="createFolderPrompt()">New Folder</button>
       </div>
     </div>
+    ${emptyHintHtml}
     <div class="card row-between">
       <form id="fileSearchForm" class="row-gap" style="flex:1">
         <input id="fileSearchInput" type="search" value="${esc(currentFileSearch)}" placeholder="Search files..." style="max-width:260px;margin:0">
@@ -629,7 +654,19 @@ async function renderSettings(container, cfg) {
   });
 }
 
-function applyStoragePreset(dirPath) {
+async function applyStoragePreset(dirPath, reloadAll = true) {
   const input = document.getElementById("setSharedDir");
   if (input) input.value = dirPath;
+  try {
+    await apiJson("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shared_dir: dirPath }),
+    });
+    currentFilePath = "";
+    showNotice(`Shared folder switched to: ${dirPath}`, "success");
+    if (reloadAll) await renderCurrentSection();
+  } catch (err) {
+    showNotice(err.message, "error");
+  }
 }

@@ -217,10 +217,19 @@ class DashboardService:
         def list_files():
             if not require_session():
                 return jsonify({"detail": "Authentication required."}), 401
+            from config import STORAGE_PRESETS
+
             rel = request.args.get("path", "")
             q = request.args.get("q", "")
             try:
-                return jsonify({"items": self.file_manager.list_dir(rel, q), "root": str(self.file_manager.root)})
+                return jsonify(
+                    {
+                        "items": self.file_manager.list_dir(rel, q),
+                        "root": str(self.file_manager.root),
+                        "diagnostics": self.file_manager.get_storage_diagnostics(),
+                        "storage_presets": STORAGE_PRESETS,
+                    }
+                )
             except Exception as exc:
                 return jsonify({"detail": str(exc)}), 400
 

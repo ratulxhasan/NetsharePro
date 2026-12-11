@@ -170,6 +170,12 @@ class HTTPFileServer:
                 else ""
             )
 
+            empty_msg = "No matching files or folders found."
+            if not items and not path and not q:
+                diag = self.file_manager.get_storage_diagnostics()
+                if diag.get("hint"):
+                    empty_msg = diag["hint"]
+
             body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>NetShare Pro — Shared Media & Files</title>
@@ -205,7 +211,7 @@ a{{color:#a5b4fc;text-decoration:none}}
 {upload_form}
 </div>
 <div class="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th style="text-align:right">Action</th></tr></thead>
-<tbody>{''.join(rows_html) or '<tr><td colspan="4">No matching files or folders found.</td></tr>'}</tbody></table></div>
+<tbody>{''.join(rows_html) or f'<tr><td colspan="4">{html.escape(empty_msg)}</td></tr>'}</tbody></table></div>
 </div></body></html>"""
             return Response(body, mimetype="text/html")
 

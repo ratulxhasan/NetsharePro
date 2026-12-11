@@ -15,6 +15,7 @@ from core.security import resolve_safe_path
 _PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".avif"}
 _VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".3gp", ".m4v"}
 _AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus"}
+_PRIORITY_MEDIA_DIRS = ("DCIM", "Pictures", "Movies", "Download", "Music", "Documents")
 
 
 def classify_media(filename: str, is_dir: bool) -> str:
@@ -40,6 +41,40 @@ class FileManager:
     def root(self) -> Path:
         return self.config_manager.get_shared_dir()
 
+    def get_storage_diagnostics(self) -> Dict[str, Any]:
+        root = self.root
+        exists = root.exists()
+        readable = os.access(root, os.R_OK) if exists else False
+        entries_count = 0
+        if exists and readable:
+            try:
+                for _ in root.iterdir():
+                    entries_count += 1
+                    if entries_count >= 1:
+                        break
+            except (PermissionError, OSError):
+                readable = False
+
+        is_android = Path("/data/data/com.termux").exists() or bool(os.environ.get("TERMUX_VERSION"))
+        termux_shared = Path.home() / "storage" / "shared"
+        hint = ""
+        if is_android and (not exists or not readable or entries_count == 0):
+            if str(root).endswith("/NetShare"):
+                hint = "Currently pointing to the NetShare subfolder. Switch to 'All Phone Storage' or 'DCIM' in Settings to see all photos and videos."
+            elif not termux_shared.exists() and not Path("/sdcard").exists():
+                hint = "Termux storage is not linked yet. Run 'termux-setup-storage' in Termux and allow storage access."
+            else:
+                hint = "Directory appears empty or blocked by Android 11-16 Scoped Storage. Grant Termux 'Allow management of all files' in Android Settings -> Apps -> Termux -> Permissions, then tap Refresh."
+
+        return {
+            "shared_dir": str(root),
+            "exists": exists,
+            "readable": readable,
+            "is_empty": entries_count == 0,
+            "is_android": is_android,
+            "hint": hint,
+        }
+
     def _entry_dict(self, item: Path) -> Dict[str, Any]:
         stat = item.stat()
         rel = item.relative_to(self.root).as_posix()
@@ -58,7 +93,7 @@ class FileManager:
     def list_dir(self, rel_path: str = "", search: str = "", media_filter: str = "all") -> List[Dict[str, Any]]:
         target = resolve_safe_path(self.root, rel_path)
         if not target.exists() or not target.is_dir():
-            raise FileNotFoundError(f"Directory not found: {rel_path or '/'}")
+            return []
 
         query = search.strip().lower()
         m_filter = (media_filter or "all").strip().lower()
@@ -72,9 +107,20 @@ class FileManager:
                     children = list(cur.iterdir())
                 except (PermissionError, OSError):
                     continue
+
+                # Prioritize user media folders first (since stack.pop() pops from the end)
+                children.sort(
+                    key=lambda p: (
+                        p.name in _PRIORITY_MEDIA_DIRS,
+                        p.name.lower(),
+                    )
+                )
+
                 for item in children:
-                    # Skip Android scoped-storage restricted system folder if browsing shared root
+                    # Skip Android scoped-storage system folder and hidden cache directories (.thumbnails, .Trash, etc.)
                     if item.name == "Android" and item.parent == self.root:
+                        continue
+                    if item.name.startswith("."):
                         continue
                     try:
                         is_dir = item.is_dir()
@@ -92,7 +138,7 @@ class FileManager:
             try:
                 children = list(target.iterdir())
             except PermissionError as exc:
-                raise PermissionError("Permission denied on this Android directory.") from exc
+                raise PermissionError("Permission denied on this Android directory. Grant Termux 'All files access' in Android Settings.") from exc
             for item in children:
                 try:
                     entries.append(self._entry_dict(item))

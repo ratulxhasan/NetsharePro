@@ -45,6 +45,10 @@ class TestFileManager(unittest.TestCase):
             videos = fm.list_dir("", media_filter="video")
             self.assertEqual([v["name"] for v in videos], ["clip.mp4"])
 
+            diag = fm.get_storage_diagnostics()
+            self.assertTrue(diag["exists"])
+            self.assertFalse(diag["is_empty"])
+
 
 if __name__ == "__main__":
     unittest.main()

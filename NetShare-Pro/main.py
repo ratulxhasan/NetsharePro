@@ -176,13 +176,18 @@ def main() -> None:
                 sub = Prompt.ask("File action", choices=["list", "mkdir", "delete", "back"], default="list")
                 if sub == "list":
                     rel = Prompt.ask("Relative folder", default="")
+                    items = file_mgr.list_dir(rel)
                     table = Table(title=f"Files ({file_mgr.root / rel})")
                     table.add_column("Name")
                     table.add_column("Type")
                     table.add_column("Size", justify="right")
-                    for item in file_mgr.list_dir(rel):
+                    for item in items:
                         table.add_row(item["name"], "DIR" if item["is_dir"] else "FILE", format_bytes(item["size"]))
                     console.print(table)
+                    if not items:
+                        diag = file_mgr.get_storage_diagnostics()
+                        if diag.get("hint"):
+                            console.print(f"[yellow]{diag['hint']}[/yellow]")
                 elif sub == "mkdir":
                     folder = Prompt.ask("New folder name")
                     file_mgr.create_folder("", folder)

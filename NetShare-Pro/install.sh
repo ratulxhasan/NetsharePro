@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/data/data/com.termux/files/bash
 set -euo pipefail
 
 echo "=== NetShare Pro v1.0.0 Installer ==="
@@ -47,10 +47,22 @@ if ! pip install -r requirements.txt; then
 fi
 
 # 6. Storage Permission Setup (Termux Non-root)
+# Repair fake regular ~/storage/shared directory if previously created empty
+if [[ -d "${HOME}/storage/shared" && ! -L "${HOME}/storage/shared" ]]; then
+  rmdir "${HOME}/storage/shared/NetShare" 2>/dev/null || true
+  rmdir "${HOME}/storage/shared" 2>/dev/null || true
+fi
+
 if command -v termux-setup-storage >/dev/null 2>&1; then
+  echo "Requesting Termux storage permission (please tap Allow on Android popup)..."
   termux-setup-storage || true
 fi
-mkdir -p "${HOME}/storage/shared/NetShare" data logs
+
+# Only create NetShare subfolder if Termux storage link actually exists
+if [[ -e "${HOME}/storage/shared" ]]; then
+  mkdir -p "${HOME}/storage/shared/NetShare" 2>/dev/null || true
+fi
+mkdir -p data logs
 
 # 7 & 8. Configuration Creation & Database Initialization
 python3 - <<'PY'
@@ -80,3 +92,4 @@ EOF
 chmod +x "${BIN_DIR}/netshare-uninstall"
 
 echo "Installation complete! Run 'netshare' to launch NetShare Pro."
+echo "Note (Android 11-16): If folders look empty, enable 'Allow management of all files' for Termux in Android Settings -> Apps -> Termux -> Permissions."

@@ -15,21 +15,40 @@ LOGS_DIR = Path(os.environ.get("NETSHARE_LOGS_DIR", BASE_DIR / "logs"))
 CONFIG_FILE = DATA_DIR / "config.json"
 DB_FILE = DATA_DIR / "netshare.db"
 
-SHARED_STORAGE_ROOT = Path.home() / "storage" / "shared"
+
+def detect_shared_storage_root() -> Path:
+    """Resolve Android Termux shared storage root without creating a fake empty ~/storage/shared."""
+    termux_shared = Path.home() / "storage" / "shared"
+    if termux_shared.is_symlink() or (termux_shared.exists() and any(True for _ in _safe_iterdir(termux_shared))):
+        return termux_shared
+    for candidate in (Path("/storage/emulated/0"), Path("/sdcard")):
+        if candidate.exists() and any(True for _ in _safe_iterdir(candidate)):
+            return candidate
+    return termux_shared
+
+
+def _safe_iterdir(path: Path):
+    try:
+        return list(path.iterdir())
+    except OSError:
+        return []
+
+
+SHARED_STORAGE_ROOT = detect_shared_storage_root()
 DEFAULT_SHARED_DIR = Path(
     os.environ.get(
         "NETSHARE_SHARED_DIR",
-        str(SHARED_STORAGE_ROOT / "NetShare"),
+        str(SHARED_STORAGE_ROOT),
     )
 )
 
 STORAGE_PRESETS = {
-    "netshare": str(SHARED_STORAGE_ROOT / "NetShare"),
     "all_shared": str(SHARED_STORAGE_ROOT),
     "dcim": str(SHARED_STORAGE_ROOT / "DCIM"),
     "pictures": str(SHARED_STORAGE_ROOT / "Pictures"),
     "movies": str(SHARED_STORAGE_ROOT / "Movies"),
     "download": str(SHARED_STORAGE_ROOT / "Download"),
+    "netshare": str(SHARED_STORAGE_ROOT / "NetShare"),
 }
 
 DEFAULT_CONFIG = {
