@@ -1,0 +1,6 @@
+{
+  "name": "NetShare Pro",
+  "description": "Advanced Networking & File Sharing Suite for Android 16 ARM64 Termux — Multi-protocol FTP, SFTP, HTTP, WebDAV, Cloudflare Quick Tunnel, File Manager, and Network Diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

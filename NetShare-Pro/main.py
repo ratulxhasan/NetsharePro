@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""NetShare Pro — Interactive CLI & Server Suite Entrypoint for Android Termux."""
+
+from __future__ import annotations
+
+import getpass
+from pathlib import Path
+
+from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Confirm, IntPrompt, Prompt
+from rich.table import Table
+
+from config import APP_NAME, APP_TAGLINE, APP_VERSION
+from core.config_manager import ConfigManager
+from core.logger import get_recent_logs, setup_logger
+from core.network import get_primary_local_ip
+from core.security import hash_password
+from core.server_manager import ServerManager
+from dashboard.app import DashboardService
+from database.database import Database
+from modules.bandwidth import BandwidthMonitor
+from modules.file_manager import FileManager
+from modules.network_analyzer import NetworkAnalyzer
+from modules.network_monitor import NetworkMonitor
+from modules.qr_generator import generate_qr_ascii
+from modules.transfer_history import TransferHistory
+
+console = Console()
+
+
+def ensure_initial_admin(db: Database) -> None:
+    if db.has_any_user():
+        return
+    console.print(Panel("First-run setup: Create an administrator account for NetShare Pro.", title="Security Setup"))
+    username = Prompt.ask("Admin username", default="admin").strip() or "admin"
+    while True:
+        pwd = getpass.getpass("Admin password (min 4 chars): ")
+        confirm = getpass.getpass("Confirm password: ")
+        if len(pwd) >= 4 and pwd == confirm:
+            db.upsert_user(username, hash_password(pwd), "admin")
+            console.print(f"[green]Administrator '{username}' saved.[/green]")
+            break
+        console.print("[red]Passwords did not match or were too short.[/red]")
+
+
+def format_bytes(num: int) -> str:
+    value = float(num)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0:
+            return f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{value:.1f} PB"
+
+
+def show_menu() -> str:
+    console.print()
+    console.print(Panel(f"[bold cyan]NETSHARE PRO v{APP_VERSION}[/bold cyan]\n[dim]{APP_TAGLINE}[/dim]", expand=False))
+    items = [
+        "1. FTP Server",
+        "2. SFTP Server",
+        "3. HTTP File Sharing",
+        "4. WebDAV Server",
+        "5. Public Internet Access",
+        "6. File Manager",
+        "7. Network Monitor",
+        "8. Network Analyzer",
+        "9. Bandwidth Monitor",
+        "10. Transfer History",
+        "11. Web Dashboard",
+        "12. Settings",
+        "13. Server Manager",
+        "14. Exit",
+    ]
+    for line in items:
+        console.print(f"  {line}")
+    return Prompt.ask("\nSelect option", default="14").strip()
+
+
+def handle_protocol_menu(name: str, srv_mgr: ServerManager, cfg: ConfigManager) -> None:
+    status = srv_mgr.get_all_statuses()[name]
+    console.print(f"\n[bold]{name.upper()} Server[/bold] — Running: {status['running']} · Port: {status['port']}")
+    action = Prompt.ask("Action", choices=["start", "stop", "port", "back"], default="back")
+    if action == "start":
+        srv_mgr.start_server(name)
+        if name == "http":
+            url = f"http://{get_primary_local_ip()}:{status['port']}"
+            console.print(f"[green]HTTP Share URL:[/green] {url}")
+            try:
+                console.print(generate_qr_ascii(url))
+            except Exception:
+                pass
+    elif action == "stop":
+        srv_mgr.stop_server(name)
+    elif action == "port":
+        new_port = IntPrompt.ask("New port", default=int(status["port"]))
+        cfg.update({"servers": {name: {"port": new_port}}})
+        console.print(f"Updated {name} port to {new_port}.")
+
+
+def main() -> None:
+    setup_logger()
+    cfg = ConfigManager()
+    db = Database()
+    ensure_initial_admin(db)
+
+    file_mgr = FileManager(cfg)
+    bw = BandwidthMonitor(db)
+    hist = TransferHistory(db)
+    net_mon = NetworkMonitor(db)
+    srv_mgr = ServerManager(cfg, db, file_mgr, bw, hist)
+    dash = DashboardService(cfg, db, srv_mgr, file_mgr, net_mon, bw, hist)
+
+    try:
+        while True:
+            choice = show_menu()
+            if choice == "1":
+                handle_protocol_menu("ftp", srv_mgr, cfg)
+            elif choice == "2":
+                handle_protocol_menu("sftp", srv_mgr, cfg)
+            elif choice == "3":
+                handle_protocol_menu("http", srv_mgr, cfg)
+            elif choice == "4":
+                handle_protocol_menu("webdav", srv_mgr, cfg)
+            elif choice == "5":
+                st = srv_mgr.tunnel.status()
+                console.print(f"\nCloudflare Quick Tunnel — Installed: {st['installed']} · Running: {st['running']}")
+                if st["public_url"]:
+                    console.print(f"Public URL: [bold green]{st['public_url']}[/bold green]")
+                act = Prompt.ask("Action", choices=["start", "stop", "back"], default="back")
+                if act == "start":
+                    try:
+                        url = srv_mgr.start_public_tunnel()
+                        if url:
+                            console.print(f"[green]Public HTTPS URL:[/green] {url}")
+                            console.print(generate_qr_ascii(url))
+                    except Exception as exc:
+                        console.print(f"[red]{exc}[/red]")
+                elif act == "stop":
+                    srv_mgr.stop_public_tunnel()
+            elif choice == "6":
+                sub = Prompt.ask("File action", choices=["list", "mkdir", "delete", "back"], default="list")
+                if sub == "list":
+                    rel = Prompt.ask("Relative folder", default="")
+                    table = Table(title=f"Files ({file_mgr.root / rel})")
+                    table.add_column("Name")
+                    table.add_column("Type")
+                    table.add_column("Size", justify="right")
+                    for item in file_mgr.list_dir(rel):
+                        table.add_row(item["name"], "DIR" if item["is_dir"] else "FILE", format_bytes(item["size"]))
+                    console.print(table)
+                elif sub == "mkdir":
+                    folder = Prompt.ask("New folder name")
+                    file_mgr.create_folder("", folder)
+                elif sub == "delete":
+                    target = Prompt.ask("Relative path to delete")
+                    if Confirm.ask(f"Delete {target}?"):
+                        file_mgr.delete(target)
+            elif choice == "7":
+                snap = net_mon.get_snapshot()
+                console.print(f"\nLocal IP: {snap['local_ip']} · Gateway: {snap['gateway']} · DNS: {', '.join(snap['dns_servers']) or 'N/A'}")
+                for iface in snap["interfaces"]:
+                    console.print(f"  - {iface['name']}: up={iface['is_up']} ipv4={iface['ipv4']}")
+            elif choice == "8":
+                tool = Prompt.ask("Analyzer tool", choices=["dns", "ping", "headers", "ssl", "tcp", "pcap", "back"], default="back")
+                try:
+                    if tool == "dns":
+                        console.print(NetworkAnalyzer.dns_lookup(Prompt.ask("Domain")))
+                    elif tool == "ping":
+                        console.print(NetworkAnalyzer.ping(Prompt.ask("Host"))["output"])
+                    elif tool == "headers":
+                        console.print(NetworkAnalyzer.check_http_headers(Prompt.ask("URL (https://...)")))
+                    elif tool == "ssl":
+                        console.print(NetworkAnalyzer.inspect_ssl(Prompt.ask("Host"), IntPrompt.ask("Port", default=443)))
+                    elif tool == "tcp":
+                        console.print(NetworkAnalyzer.tcp_connect_test(Prompt.ask("Host"), IntPrompt.ask("Port", default=443)))
+                    elif tool == "pcap":
+                        console.print(NetworkAnalyzer.analyze_pcap(Path(Prompt.ask("Path to .pcap file"))))
+                except Exception as exc:
+                    console.print(f"[red]Error: {exc}[/red]")
+            elif choice == "9":
+                snap = bw.sample()
+                console.print(
+                    f"\nUp: {format_bytes(int(snap['upload_bps']))}/s · Down: {format_bytes(int(snap['download_bps']))}/s\n"
+                    f"Total Uploaded: {format_bytes(int(snap['total_uploaded']))} · Total Downloaded: {format_bytes(int(snap['total_downloaded']))}"
+                )
+            elif choice == "10":
+                rows = hist.list(limit=20)
+                table = Table(title="Recent Transfers")
+                table.add_column("Protocol")
+                table.add_column("Direction")
+                table.add_column("File")
+                table.add_column("Size", justify="right")
+                table.add_column("Client")
+                for row in rows:
+                    table.add_row(row["protocol"], row["direction"], row["filename"], format_bytes(row["bytes_transferred"]), row["client_ip"])
+                console.print(table)
+            elif choice == "11":
+                dash.start()
+                port = cfg.get("servers", {}).get("dashboard", {}).get("port", 8090)
+                console.print(f"[green]Web Dashboard running at http://127.0.0.1:{port}[/green]")
+            elif choice == "12":
+                cur_dir = cfg.get("shared_dir")
+                new_dir = Prompt.ask("Shared directory", default=cur_dir)
+                max_mb = IntPrompt.ask("Max upload MB", default=int(cfg.get("max_upload_mb", 250)))
+                allow_up = Confirm.ask("Allow file uploads?", default=bool(cfg.get("allow_uploads", True)))
+                cfg.update({"shared_dir": new_dir, "max_upload_mb": max_mb, "allow_uploads": allow_up})
+                console.print("[green]Settings updated.[/green]")
+            elif choice == "13":
+                act = Prompt.ask("Server Manager", choices=["status", "start-all", "stop-all", "logs", "back"], default="status")
+                if act == "status":
+                    for k, v in srv_mgr.get_all_statuses().items():
+                        console.print(f"  {k.upper()}: running={v.get('running')} port={v.get('port', '-')}")
+                elif act == "start-all":
+                    srv_mgr.start_all()
+                elif act == "stop-all":
+                    srv_mgr.stop_all()
+                elif act == "logs":
+                    for line in get_recent_logs(25):
+                        console.print(line)
+            elif choice == "14":
+                break
+    finally:
+        srv_mgr.stop_all()
+        dash.stop()
+        console.print("NetShare Pro stopped cleanly.")
+
+
+if __name__ == "__main__":
+    main()

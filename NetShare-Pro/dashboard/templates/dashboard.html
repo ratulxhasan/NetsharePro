@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ app_name }} v{{ version }} — Dashboard{% endblock %}
+{% block content %}
+<div class="dash-shell" data-csrf="{{ csrf_token }}">
+  <aside class="sidebar">
+    <div class="brand">{{ app_name }}</div>
+    <nav class="nav">
+      <button class="nav-btn active" data-section="overview">Overview</button>
+      <button class="nav-btn" data-section="files">File Manager</button>
+      <button class="nav-btn" data-section="servers">Servers</button>
+      <button class="nav-btn" data-section="tunnel">Public Access</button>
+      <button class="nav-btn" data-section="network">Network Monitor</button>
+      <button class="nav-btn" data-section="history">Transfer History</button>
+    </nav>
+  </aside>
+  <main class="content">
+    <header class="topbar">
+      <h2 id="sectionTitle">Overview</h2>
+      <div class="actions">
+        <button onclick="refreshOverview()">Refresh</button>
+      </div>
+    </header>
+    <section id="panelContainer" class="panel-grid"></section>
+  </main>
+</div>
+{% endblock %}

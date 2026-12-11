@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ app_name }} — Sign In{% endblock %}
+{% block content %}
+<main class="auth-shell">
+  <section class="auth-card">
+    <h1>{{ app_name }}</h1>
+    <p class="subtitle">{{ tagline }}</p>
+    <form id="authForm" data-setup="{{ '1' if needs_setup else '0' }}">
+      <label>Username
+        <input type="text" name="username" value="admin" required autocomplete="username">
+      </label>
+      <label>Password
+        <input type="password" name="password" required autocomplete="current-password" minlength="4">
+      </label>
+      <p id="authError" class="error-msg" hidden></p>
+      <button type="submit">{{ 'Create Admin Account' if needs_setup else 'Sign In' }}</button>
+    </form>
+  </section>
+</main>
+{% endblock %}
