@@ -14,7 +14,7 @@ from rich.table import Table
 from config import APP_NAME, APP_TAGLINE, APP_VERSION
 from core.config_manager import ConfigManager
 from core.logger import get_recent_logs, setup_logger
-from core.network import get_primary_local_ip
+from core.network import get_lan_addresses, get_primary_local_ip
 from core.security import hash_password
 from core.server_manager import ServerManager
 from dashboard.app import DashboardService
@@ -53,17 +53,37 @@ def format_bytes(num: int) -> str:
     return f"{value:.1f} PB"
 
 
+def print_lan_share_endpoints(scheme: str, port: int) -> None:
+    """Display all active Wi-Fi, Mobile Hotspot, and USB Tether share URLs."""
+    lan_addrs = get_lan_addresses()
+    if lan_addrs:
+        console.print("\n[bold cyan]Local Network / Wi-Fi / Hotspot Access:[/bold cyan]")
+        for item in lan_addrs:
+            url = f"{scheme}://{item['ip']}:{port}"
+            console.print(f"  [{item['label']} · {item['interface']}] [green]{url}[/green]")
+        primary_url = f"{scheme}://{lan_addrs[0]['ip']}:{port}"
+    else:
+        primary_url = f"{scheme}://{get_primary_local_ip()}:{port}"
+        console.print(f"[green]LAN URL:[/green] {primary_url}")
+
+    if scheme == "http":
+        try:
+            console.print(generate_qr_ascii(primary_url))
+        except Exception:
+            pass
+
+
 def show_menu() -> str:
     console.print()
     console.print(Panel(f"[bold cyan]NETSHARE PRO v{APP_VERSION}[/bold cyan]\n[dim]{APP_TAGLINE}[/dim]", expand=False))
     items = [
-        "1. FTP Server",
-        "2. SFTP Server",
-        "3. HTTP File Sharing",
-        "4. WebDAV Server",
-        "5. Public Internet Access",
+        "1. FTP Server (LAN / Wi-Fi / Hotspot)",
+        "2. SFTP Server (Encrypted LAN / Hotspot)",
+        "3. HTTP File Sharing (Wi-Fi / Hotspot + QR)",
+        "4. WebDAV Server (LAN / Hotspot Drive)",
+        "5. Public Internet Access (Cloudflare Tunnel)",
         "6. File Manager",
-        "7. Network Monitor",
+        "7. Network Monitor (Wi-Fi / Hotspot / LAN)",
         "8. Network Analyzer",
         "9. Bandwidth Monitor",
         "10. Transfer History",
@@ -79,17 +99,14 @@ def show_menu() -> str:
 
 def handle_protocol_menu(name: str, srv_mgr: ServerManager, cfg: ConfigManager) -> None:
     status = srv_mgr.get_all_statuses()[name]
-    console.print(f"\n[bold]{name.upper()} Server[/bold] — Running: {status['running']} · Port: {status['port']}")
+    console.print(
+        f"\n[bold]{name.upper()} Server[/bold] — Running: {status['running']} · Bind: {status['host']}:{status['port']}"
+    )
     action = Prompt.ask("Action", choices=["start", "stop", "port", "back"], default="back")
     if action == "start":
         srv_mgr.start_server(name)
-        if name == "http":
-            url = f"http://{get_primary_local_ip()}:{status['port']}"
-            console.print(f"[green]HTTP Share URL:[/green] {url}")
-            try:
-                console.print(generate_qr_ascii(url))
-            except Exception:
-                pass
+        scheme = "ftp" if name == "ftp" else "sftp" if name == "sftp" else "http"
+        print_lan_share_endpoints(scheme, int(status["port"]))
     elif action == "stop":
         srv_mgr.stop_server(name)
     elif action == "port":
@@ -124,20 +141,32 @@ def main() -> None:
                 handle_protocol_menu("webdav", srv_mgr, cfg)
             elif choice == "5":
                 st = srv_mgr.tunnel.status()
-                console.print(f"\nCloudflare Quick Tunnel — Installed: {st['installed']} · Running: {st['running']}")
+                console.print(
+                    f"\nCloudflare Quick Tunnel — Installed: {st['installed']} · Running: {st['running']} · Registered: {st.get('registered', False)}"
+                )
                 if st["public_url"]:
                     console.print(f"Public URL: [bold green]{st['public_url']}[/bold green]")
-                act = Prompt.ask("Action", choices=["start", "stop", "back"], default="back")
+                if st.get("last_error"):
+                    console.print(f"[yellow]Last Notice: {st['last_error']}[/yellow]")
+                act = Prompt.ask("Action", choices=["start", "stop", "logs", "back"], default="back")
                 if act == "start":
                     try:
-                        url = srv_mgr.start_public_tunnel()
+                        allow_lan = Confirm.ask("Also keep local Wi-Fi/Hotspot access active?", default=True)
+                        console.print("[dim]Starting Cloudflare Quick Tunnel (HTTP/2 IPv4) and waiting for edge registration...[/dim]")
+                        url = srv_mgr.start_public_tunnel(localhost_only=not allow_lan)
                         if url:
-                            console.print(f"[green]Public HTTPS URL:[/green] {url}")
+                            console.print(f"[green]Public HTTPS URL (Ready):[/green] {url}")
                             console.print(generate_qr_ascii(url))
+                        else:
+                            err = srv_mgr.tunnel.status().get("last_error") or "Unable to obtain Cloudflare Tunnel URL."
+                            console.print(f"[red]{err}[/red]")
                     except Exception as exc:
                         console.print(f"[red]{exc}[/red]")
                 elif act == "stop":
                     srv_mgr.stop_public_tunnel()
+                elif act == "logs":
+                    for line in srv_mgr.tunnel.get_logs():
+                        console.print(line)
             elif choice == "6":
                 sub = Prompt.ask("File action", choices=["list", "mkdir", "delete", "back"], default="list")
                 if sub == "list":
@@ -158,9 +187,16 @@ def main() -> None:
                         file_mgr.delete(target)
             elif choice == "7":
                 snap = net_mon.get_snapshot()
-                console.print(f"\nLocal IP: {snap['local_ip']} · Gateway: {snap['gateway']} · DNS: {', '.join(snap['dns_servers']) or 'N/A'}")
+                console.print(
+                    f"\nPrimary LAN/Hotspot IP: [bold green]{snap['local_ip']}[/bold green] · Gateway: {snap['gateway']} · DNS: {', '.join(snap['dns_servers']) or 'N/A'}"
+                )
+                if snap.get("lan_addresses"):
+                    console.print("[bold]Shareable Wi-Fi / Hotspot / Tether Interfaces:[/bold]")
+                    for lan in snap["lan_addresses"]:
+                        console.print(f"  - {lan['label']} ({lan['interface']}): [cyan]{lan['ip']}[/cyan]")
+                console.print("[bold]All Interfaces:[/bold]")
                 for iface in snap["interfaces"]:
-                    console.print(f"  - {iface['name']}: up={iface['is_up']} ipv4={iface['ipv4']}")
+                    console.print(f"  - {iface['name']} ({iface.get('kind', 'other')}): ipv4={iface['ipv4']}")
             elif choice == "8":
                 tool = Prompt.ask("Analyzer tool", choices=["dns", "ping", "headers", "ssl", "tcp", "pcap", "back"], default="back")
                 try:
@@ -196,9 +232,13 @@ def main() -> None:
                     table.add_row(row["protocol"], row["direction"], row["filename"], format_bytes(row["bytes_transferred"]), row["client_ip"])
                 console.print(table)
             elif choice == "11":
-                dash.start()
+                bind_lan = Confirm.ask("Allow access to Web Dashboard from Wi-Fi/Hotspot devices too?", default=False)
+                dash_host = "0.0.0.0" if bind_lan else "127.0.0.1"
+                dash.start(host=dash_host)
                 port = cfg.get("servers", {}).get("dashboard", {}).get("port", 8090)
                 console.print(f"[green]Web Dashboard running at http://127.0.0.1:{port}[/green]")
+                if bind_lan:
+                    print_lan_share_endpoints("http", int(port))
             elif choice == "12":
                 cur_dir = cfg.get("shared_dir")
                 new_dir = Prompt.ask("Shared directory", default=cur_dir)
@@ -213,6 +253,7 @@ def main() -> None:
                         console.print(f"  {k.upper()}: running={v.get('running')} port={v.get('port', '-')}")
                 elif act == "start-all":
                     srv_mgr.start_all()
+                    print_lan_share_endpoints("http", int(cfg.get("servers", {}).get("http", {}).get("port", 8080)))
                 elif act == "stop-all":
                     srv_mgr.stop_all()
                 elif act == "logs":

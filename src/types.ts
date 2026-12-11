@@ -73,6 +73,12 @@ export interface NetworkInterfaceInfo {
 
 export interface NetworkSnapshot {
   localIp: string;
+  lanAddresses?: Array<{
+    interface: string;
+    kind: string;
+    label: string;
+    ip: string;
+  }>;
   gateway: string;
   dnsServers: string[];
   interfaces: NetworkInterfaceInfo[];

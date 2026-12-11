@@ -38,17 +38,48 @@ async function assertPublicTarget(host: string): Promise<void> {
   }
 }
 
+function classifyInterface(name: string): 'loopback' | 'cellular' | 'hotspot' | 'wifi' | 'vpn' | 'other' {
+  const low = name.toLowerCase();
+  if (low === 'lo' || low.startsWith('lo:')) return 'loopback';
+  if (low.startsWith('tun') || low.startsWith('tap') || low.startsWith('wg')) return 'vpn';
+  if (low.startsWith('rmnet') || low.startsWith('ccmni') || low.startsWith('pdp') || low.startsWith('wwan')) return 'cellular';
+  if (low.startsWith('ap') || low.startsWith('swlan') || low.startsWith('softap') || low.startsWith('wlan1') || low.startsWith('rndis') || low.startsWith('usb')) return 'hotspot';
+  if (low.startsWith('wlan') || low.startsWith('eth') || low.startsWith('en') || low.startsWith('wl')) return 'wifi';
+  return 'other';
+}
+
 export function getNetworkSnapshot() {
   const ifaces = os.networkInterfaces();
   const interfaces = Object.entries(ifaces).map(([name, list]) => ({
     name,
+    kind: classifyInterface(name),
     isUp: true,
     ipv4: (list || []).filter((a) => a.family === 'IPv4').map((a) => a.address),
     ipv6: (list || []).filter((a) => a.family === 'IPv6').map((a) => a.address),
     mac: (list || []).find((a) => a.mac && a.mac !== '00:00:00:00:00:00')?.mac || '-',
   }));
 
-  const nonInternal = interfaces.flatMap((i) => i.ipv4).find((ip) => !ip.startsWith('127.'));
+  const lanAddresses: Array<{ interface: string; kind: string; label: string; ip: string }> = [];
+  for (const iface of interfaces) {
+    if (iface.kind === 'loopback' || iface.kind === 'cellular' || iface.kind === 'vpn') continue;
+    for (const ip of iface.ipv4) {
+      if (ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
+      if (isPrivateOrLoopbackIp(ip)) {
+        lanAddresses.push({
+          interface: iface.name,
+          kind: iface.kind,
+          label: iface.kind === 'hotspot' ? 'Wi-Fi Hotspot / Tether' : iface.kind === 'wifi' ? 'Wi-Fi / LAN' : 'LAN Interface',
+          ip,
+        });
+      }
+    }
+  }
+  lanAddresses.sort((a, b) => {
+    const rank = (k: string) => (k === 'hotspot' ? 0 : k === 'wifi' ? 1 : 2);
+    return rank(a.kind) - rank(b.kind);
+  });
+
+  const nonInternal = lanAddresses[0]?.ip || interfaces.flatMap((i) => i.ipv4).find((ip) => !ip.startsWith('127.'));
   let dnsServers: string[] = [];
   try {
     dnsServers = dns.getServers();
@@ -94,6 +125,7 @@ export function getNetworkSnapshot() {
 
   return {
     localIp: nonInternal || '127.0.0.1',
+    lanAddresses,
     gateway,
     dnsServers,
     interfaces,

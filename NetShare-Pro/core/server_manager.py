@@ -37,13 +37,13 @@ class ServerManager:
     def start_server(self, name: str) -> None:
         key = name.lower()
         if key == "http":
-            self.http.start()
+            self.http.start(host="0.0.0.0")
         elif key == "ftp":
-            self.ftp.start()
+            self.ftp.start(host="0.0.0.0")
         elif key == "sftp":
-            self.sftp.start()
+            self.sftp.start(host="0.0.0.0")
         elif key == "webdav":
-            self.webdav.start()
+            self.webdav.start(host="0.0.0.0")
         else:
             raise ValueError(f"Unknown server: {name}")
 
@@ -74,12 +74,13 @@ class ServerManager:
         for name in ("http", "ftp", "sftp", "webdav"):
             self.stop_server(name)
 
-    def start_public_tunnel(self) -> str:
-        # Ensure local HTTP server is bound strictly to localhost when tunnel is started
-        if self.http.is_running:
-            self.http.stop()
+    def start_public_tunnel(self, localhost_only: bool = True) -> str:
         http_port = int(self.config_manager.get("servers", {}).get("http", {}).get("port", 8080))
-        self.http.start(host="127.0.0.1", port=http_port)
+        desired_host = "127.0.0.1" if localhost_only else "0.0.0.0"
+        if self.http.is_running and self.http.status().get("host") != desired_host:
+            self.http.stop()
+        if not self.http.is_running:
+            self.http.start(host=desired_host, port=http_port)
         return self.tunnel.start(target_port=http_port)
 
     def stop_public_tunnel(self) -> None:

@@ -1,4 +1,4 @@
-"""LAN network monitor for non-root Android Termux."""
+"""LAN & Mobile Hotspot network monitor for non-root Android Termux."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from core.network import (
     get_default_gateway,
     get_dns_servers,
     get_environment_info,
+    get_lan_addresses,
     get_network_interfaces,
     get_primary_local_ip,
 )
@@ -17,7 +18,7 @@ from database.database import Database
 
 
 class NetworkMonitor:
-    """Provides local IP, gateway, DNS, interface stats, and authorized client monitoring."""
+    """Provides local Wi-Fi/Hotspot IP, gateway, DNS, interface stats, and authorized client monitoring."""
 
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -25,6 +26,7 @@ class NetworkMonitor:
     def get_snapshot(self) -> Dict[str, Any]:
         return {
             "local_ip": get_primary_local_ip(),
+            "lan_addresses": get_lan_addresses(),
             "gateway": get_default_gateway(),
             "dns_servers": get_dns_servers(),
             "interfaces": get_network_interfaces(),

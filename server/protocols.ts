@@ -294,18 +294,32 @@ class ProtocolManager {
     this.tunnelToken = crypto.randomBytes(16).toString('base64url');
     const origin = 'http://127.0.0.1:3000';
 
-    const proc = spawn('cloudflared', ['tunnel', '--no-autoupdate', '--url', origin]);
+    const proc = spawn('cloudflared', [
+      'tunnel',
+      '--no-autoupdate',
+      '--protocol',
+      'http2',
+      '--edge-ip-version',
+      '4',
+      '--url',
+      origin,
+    ]);
     this.tunnelProc = proc;
     this.tunnelRunning = true;
     this.tunnelStartedAt = Date.now();
 
     const foundUrl = await new Promise<string | null>((resolve) => {
-      const timer = setTimeout(() => resolve(null), 12000);
+      let url: string | null = null;
+      let registered = false;
+      const timer = setTimeout(() => resolve(url), 18000);
       const onOutput = (buf: Buffer) => {
-        const match = buf.toString('utf-8').match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/);
-        if (match) {
+        const text = buf.toString('utf-8');
+        const match = text.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/);
+        if (match && !url) url = match[0];
+        if (text.includes('Registered tunnel connection')) registered = true;
+        if (url && registered) {
           clearTimeout(timer);
-          resolve(match[0]);
+          resolve(url);
         }
       };
       proc.stdout.on('data', onOutput);
@@ -317,9 +331,22 @@ class ProtocolManager {
       });
     });
 
+    if (foundUrl) {
+      const dns = await import('dns');
+      const host = new URL(foundUrl).hostname;
+      for (let i = 0; i < 16; i += 1) {
+        try {
+          await dns.promises.lookup(host);
+          break;
+        } catch {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+    }
+
     this.tunnelUrl = foundUrl;
     if (!foundUrl) {
-      this.tunnelError = 'Timed out waiting for temporary Cloudflare URL.';
+      this.tunnelError = 'Timed out waiting for temporary Cloudflare URL registration.';
     } else {
       store.pushLog(`Cloudflare Quick Tunnel active: ${foundUrl}`);
     }

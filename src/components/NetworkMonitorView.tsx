@@ -35,6 +35,27 @@ export function NetworkMonitorView({ snapshot }: NetworkMonitorViewProps) {
         </div>
       </div>
 
+      {snapshot.lanAddresses && snapshot.lanAddresses.length > 0 && (
+        <div className="bg-[#111827] border border-slate-800/80 rounded-xl p-5">
+          <div className="text-sm font-semibold text-slate-100 mb-3">
+            Shareable Wi-Fi, Mobile Hotspot & LAN Addresses
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {snapshot.lanAddresses.map((lan) => (
+              <div
+                key={`${lan.interface}-${lan.ip}`}
+                className="bg-[#090D16] border border-slate-800 rounded-lg p-3"
+              >
+                <div className="text-xs text-slate-400">
+                  {lan.label} · <span className="font-mono">{lan.interface}</span>
+                </div>
+                <div className="text-sm font-mono text-indigo-300 mt-1">{lan.ip}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="bg-[#111827] border border-slate-800/80 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-800/80 text-sm font-semibold text-slate-100">
           Network Interfaces

@@ -27,6 +27,15 @@ class TestNetworkAnalyzer(unittest.TestCase):
             self.assertEqual(result["protocols"]["TCP"], 1)
             self.assertEqual(result["sample_packets"][0]["src"], "192.168.1.10")
 
+    def test_interface_classification(self):
+        from core.network import _classify_interface
+
+        self.assertEqual(_classify_interface("ap0"), "hotspot")
+        self.assertEqual(_classify_interface("swlan0"), "hotspot")
+        self.assertEqual(_classify_interface("wlan0"), "wifi")
+        self.assertEqual(_classify_interface("rmnet_data0"), "cellular")
+        self.assertEqual(_classify_interface("lo"), "loopback")
+
 
 if __name__ == "__main__":
     unittest.main()
