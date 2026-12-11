@@ -244,11 +244,11 @@ Removes the `netshare` commands and `.venv` environment while **preserving** you
 
 | Service | Engine | Default Port | Public Tunnel | Auth |
 | :--- | :--- | :---: | :---: | :--- |
-| **HTTP File Sharing** | `FastAPI` + `Uvicorn` | `8080` | Supported (HTTPS) | scrypt + Rate Limit |
+| **HTTP File Sharing** | `Flask` + `Cheroot` | `8080` | Supported (HTTPS) | scrypt + Rate Limit |
 | **FTP Server** | `pyftpdlib` | `2121` | LAN Only | scrypt (No Anonymous) |
 | **SFTP Server** | `Paramiko` (SSH2) | `2222` | LAN Only | scrypt over SSH |
 | **WebDAV Server** | `WsgiDAV` + `Cheroot` | `8085` | LAN Only | HTTP Basic Auth |
-| **Web Dashboard** | `FastAPI` + `Jinja2` | `8090` | Localhost Only | Session + CSRF + Rate Limit |
+| **Web Dashboard** | `Flask` + `Jinja2` | `8090` | Localhost Only | Session + CSRF + Rate Limit |
 
 ---
 
@@ -297,11 +297,11 @@ NetShare-Pro/
 ├── servers/
 │   ├── ftp_server.py           # pyftpdlib FTP server (LAN only)
 │   ├── sftp_server.py          # Paramiko encrypted SFTP server
-│   ├── http_server.py          # FastAPI + Uvicorn HTTP file sharing server
+│   ├── http_server.py          # Flask + Cheroot HTTP file sharing server
 │   ├── webdav_server.py        # WsgiDAV + Cheroot WebDAV server
 │   └── tunnel.py               # Cloudflare Quick Tunnel process manager
 ├── dashboard/
-│   ├── app.py                  # Authenticated FastAPI Web Dashboard
+│   ├── app.py                  # Authenticated Flask Web Dashboard
 │   ├── templates/              # Jinja2 HTML templates
 │   └── static/                 # Dark UI CSS & client JavaScript
 ├── modules/

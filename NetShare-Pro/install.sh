@@ -4,8 +4,9 @@ set -euo pipefail
 echo "=== NetShare Pro v1.0.0 Installer ==="
 
 # 1. Android/Termux Environment Check
-if [[ ! -d "/data/data/com.termux" ]] && [[ -z "${TERMUX_VERSION:-}" ]]; then
-  echo "Warning: Termux environment not detected. Proceeding in standard Linux mode."
+IS_TERMUX=0
+if [[ -d "/data/data/com.termux" ]] || [[ -n "${TERMUX_VERSION:-}" ]]; then
+  IS_TERMUX=1
 fi
 
 # 2. ARM64 Architecture Check
@@ -18,7 +19,9 @@ fi
 # 3. Required Package Installation
 if command -v pkg >/dev/null 2>&1; then
   pkg update -y
-  pkg install -y python openssh cloudflared iproute2
+  pkg install -y python openssh cloudflared iproute2 libffi openssl
+  # Install Termux prebuilt crypto wheels so paramiko installs without Rust/C build errors
+  pkg install -y python-cryptography python-bcrypt python-pynacl 2>/dev/null || true
 fi
 
 # 4. Python Environment Setup
@@ -26,14 +29,22 @@ INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${INSTALL_DIR}"
 
 if [[ ! -d ".venv" ]]; then
-  python3 -m venv .venv
+  if [[ "${IS_TERMUX}" -eq 1 ]]; then
+    python3 -m venv --system-site-packages .venv
+  else
+    python3 -m venv .venv
+  fi
 fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
 
 # 5. Dependencies Installation
 pip install --upgrade pip
-pip install -r requirements.txt
+if ! pip install -r requirements.txt; then
+  echo "Warning: Full requirements install hit an error; retrying core packages without optional SFTP C-extensions..."
+  pip install flask jinja2 pyftpdlib wsgidav cheroot qrcode rich
+  pip install paramiko || echo "Note: Install 'pkg install -y python-cryptography rust binutils' for SFTP support."
+fi
 
 # 6. Storage Permission Setup (Termux Non-root)
 if command -v termux-setup-storage >/dev/null 2>&1; then

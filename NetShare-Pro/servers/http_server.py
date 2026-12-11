@@ -1,19 +1,15 @@
-"""Browser-based HTTP File Sharing Server powered by FastAPI + Uvicorn."""
+"""Browser-based HTTP File Sharing Server powered by Flask + Cheroot (pure Python for Termux)."""
 
 from __future__ import annotations
 
+import html
 import logging
 import threading
 import time
-from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
-
 from core.config_manager import ConfigManager
-from core.security import RateLimiter, generate_token, verify_password
+from core.security import RateLimiter, verify_password
 from database.database import Database
 from modules.bandwidth import BandwidthMonitor
 from modules.file_manager import FileManager
@@ -23,7 +19,7 @@ logger = logging.getLogger("netshare.http")
 
 
 class HTTPFileServer:
-    """Manages a Uvicorn-hosted FastAPI file sharing portal."""
+    """Manages a Cheroot-hosted Flask file sharing portal."""
 
     def __init__(
         self,
@@ -53,66 +49,81 @@ class HTTPFileServer:
     def is_running(self) -> bool:
         return self._running
 
-    def _build_app(self) -> FastAPI:
-        app = FastAPI(title="NetShare Pro HTTP File Sharing", docs_url=None, redoc_url=None)
-        security = HTTPBasic(auto_error=False)
+    def _build_app(self):
+        from flask import Flask, Response, abort, redirect, request, send_file  # type: ignore
 
-        def require_auth(request: Request, creds: Optional[HTTPBasicCredentials] = Depends(security)) -> str:
+        app = Flask("netshare_http")
+
+        def authenticate() -> Optional[str]:
             cfg = self.config_manager.get("servers", {}).get("http", {})
             if not cfg.get("require_auth", True):
                 return "guest"
 
-            client_ip = request.client.host if request.client else "unknown"
-            token = request.cookies.get("ns_share_token") or request.query_params.get("token")
+            client_ip = request.remote_addr or "unknown"
+            token = request.cookies.get("ns_share_token") or request.args.get("token")
             if token:
                 sess = self.db.get_session(token)
                 if sess:
                     return sess["username"]
 
-            limited, retry_after = self.rate_limiter.is_limited(client_ip)
+            limited, _ = self.rate_limiter.is_limited(client_ip)
             if limited:
-                raise HTTPException(status_code=429, detail=f"Too many failed logins. Retry in {retry_after}s.")
+                return None
 
-            if not creds:
-                raise HTTPException(
-                    status_code=401,
-                    detail="Authentication required",
-                    headers={"WWW-Authenticate": 'Basic realm="NetShare Pro"'},
-                )
+            auth = request.authorization
+            if not auth or not auth.username or auth.password is None:
+                return None
 
-            user = self.db.get_user(creds.username)
-            if not user or not verify_password(creds.password, user["password_hash"]):
+            user = self.db.get_user(auth.username)
+            if not user or not verify_password(auth.password, user["password_hash"]):
                 self.rate_limiter.record_failure(client_ip)
-                self.db.log_access("http_auth_failed", client_ip, creds.username, "Invalid credentials")
-                raise HTTPException(
-                    status_code=401,
-                    detail="Invalid credentials",
-                    headers={"WWW-Authenticate": 'Basic realm="NetShare Pro"'},
-                )
+                self.db.log_access("http_auth_failed", client_ip, auth.username, "Invalid credentials")
+                return None
 
             self.rate_limiter.reset(client_ip)
             return user["username"]
 
-        @app.get("/", response_class=HTMLResponse)
-        def browse(request: Request, path: str = "", q: str = "", username: str = Depends(require_auth)):
+        def auth_challenge() -> Response:
+            client_ip = request.remote_addr or "unknown"
+            limited, retry_after = self.rate_limiter.is_limited(client_ip)
+            if limited:
+                return Response(f"Too many failed logins. Retry in {retry_after}s.", status=429)
+            return Response(
+                "Authentication required.",
+                status=401,
+                headers={"WWW-Authenticate": 'Basic realm="NetShare Pro"'},
+            )
+
+        @app.get("/")
+        def browse():
+            username = authenticate()
+            if not username:
+                return auth_challenge()
+
+            path = request.args.get("path", "")
+            q = request.args.get("q", "")
             try:
                 items = self.file_manager.list_dir(path, q)
             except FileNotFoundError:
-                raise HTTPException(status_code=404, detail="Directory not found")
+                abort(404, "Directory not found")
             except PermissionError:
-                raise HTTPException(status_code=403, detail="Access denied")
+                abort(403, "Access denied")
 
             rows_html = []
             for item in items:
                 icon = "📁" if item["is_dir"] else "📄"
-                href = f"/?path={item['path']}" if item["is_dir"] else f"/download?path={item['path']}"
+                safe_name = html.escape(item["name"])
+                safe_path = html.escape(item["path"])
+                href = f"/?path={safe_path}" if item["is_dir"] else f"/download?path={safe_path}"
                 size_str = "-" if item["is_dir"] else f"{item['size']} B"
                 rows_html.append(
-                    f"<tr><td>{icon} <a href='{href}'>{item['name']}</a></td>"
-                    f"<td>{size_str}</td><td>{item['modified'][:19]}</td></tr>"
+                    f"<tr><td>{icon} <a href='{href}'>{safe_name}</a></td>"
+                    f"<td>{size_str}</td><td>{html.escape(item['modified'][:19])}</td></tr>"
                 )
 
-            html = f"""<!doctype html>
+            safe_q = html.escape(q)
+            safe_cur = html.escape(path)
+            body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>NetShare Pro — Shared Files</title>
 <style>
@@ -126,69 +137,68 @@ table{{width:100%;border-collapse:collapse;background:#111827;border:1px solid #
 th,td{{padding:10px 12px;text-align:left;border-bottom:1px solid #1e293b;font-size:.9rem}}
 a{{color:#818cf8;text-decoration:none}}
 </style></head><body><div class="wrap">
-<h1>NetShare Pro · Files ({username})</h1>
-<form method="get" action="/"><input type="hidden" name="path" value="{path}">
-<input type="search" name="q" value="{q}" placeholder="Search files..."><button type="submit">Search</button></form>
+<h1>NetShare Pro · Files ({html.escape(username)})</h1>
+<form method="get" action="/"><input type="hidden" name="path" value="{safe_cur}">
+<input type="search" name="q" value="{safe_q}" placeholder="Search files..."><button type="submit">Search</button></form>
 <form method="post" action="/upload" enctype="multipart/form-data">
-<input type="hidden" name="path" value="{path}"><input type="file" name="file" required>
+<input type="hidden" name="path" value="{safe_cur}"><input type="file" name="file" required>
 <button type="submit">Upload</button></form>
 <table><thead><tr><th>Name</th><th>Size</th><th>Modified</th></tr></thead>
 <tbody>{''.join(rows_html) or '<tr><td colspan="3">Empty folder</td></tr>'}</tbody></table>
 </div></body></html>"""
-            return HTMLResponse(html)
+            return Response(body, mimetype="text/html")
 
         @app.get("/download")
-        def download(request: Request, path: str, username: str = Depends(require_auth)):
+        def download():
+            username = authenticate()
+            if not username:
+                return auth_challenge()
+            rel = request.args.get("path", "")
             try:
-                file_path = self.file_manager.get_file_path(path)
+                file_path = self.file_manager.get_file_path(rel)
             except (FileNotFoundError, PermissionError) as exc:
-                raise HTTPException(status_code=404, detail=str(exc))
+                abort(404, str(exc))
 
             size = file_path.stat().st_size
-            client_ip = request.client.host if request.client else "unknown"
+            client_ip = request.remote_addr or "unknown"
             self.bandwidth.record_download(size)
             self.history.log("HTTP", "download", file_path.name, size, client_ip)
             self.db.log_access("http_download", client_ip, username, file_path.name)
-            return FileResponse(str(file_path), filename=file_path.name)
+            return send_file(str(file_path), as_attachment=True, download_name=file_path.name)
 
         @app.post("/upload")
-        async def upload(
-            request: Request,
-            file: UploadFile = File(...),
-            path: str = Form(""),
-            username: str = Depends(require_auth),
-        ):
-            content = await file.read()
+        def upload():
+            username = authenticate()
+            if not username:
+                return auth_challenge()
+            uploaded = request.files.get("file")
+            rel = request.form.get("path", "")
+            if not uploaded:
+                abort(400, "No file uploaded")
+            content = uploaded.read()
             try:
-                saved = self.file_manager.save_upload(path, file.filename or "upload.bin", content)
+                saved = self.file_manager.save_upload(rel, uploaded.filename or "upload.bin", content)
             except (PermissionError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail=str(exc))
+                abort(400, str(exc))
 
-            client_ip = request.client.host if request.client else "unknown"
+            client_ip = request.remote_addr or "unknown"
             self.bandwidth.record_upload(len(content))
             self.history.log("HTTP", "upload", saved["name"], len(content), client_ip)
             self.db.log_access("http_upload", client_ip, username, saved["name"])
-            return RedirectResponse(url=f"/?path={path}", status_code=303)
+            return redirect(f"/?path={rel}", code=303)
 
         return app
 
     def start(self, host: Optional[str] = None, port: Optional[int] = None) -> None:
         if self._running:
             return
-        import uvicorn  # type: ignore
+        from cheroot import wsgi  # type: ignore
 
         cfg = self.config_manager.get("servers", {}).get("http", {})
         self._bind_host = host or cfg.get("host", "0.0.0.0")
         self._bind_port = int(port or cfg.get("port", 8080))
 
-        uvi_config = uvicorn.Config(
-            self._build_app(),
-            host=self._bind_host,
-            port=self._bind_port,
-            log_level="warning",
-            access_log=False,
-        )
-        self._server = uvicorn.Server(uvi_config)
+        self._server = wsgi.Server((self._bind_host, self._bind_port), self._build_app())
         self._running = True
         self._started_at = time.time()
         self._thread = threading.Thread(target=self._run_loop, daemon=True, name="NetShareHTTP")
@@ -198,7 +208,7 @@ a{{color:#818cf8;text-decoration:none}}
     def _run_loop(self) -> None:
         try:
             if self._server:
-                self._server.run()
+                self._server.start()
         finally:
             self._running = False
 
@@ -206,7 +216,7 @@ a{{color:#818cf8;text-decoration:none}}
         if not self._running:
             return
         if self._server:
-            self._server.should_exit = True
+            self._server.stop()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3)
         self._running = False
