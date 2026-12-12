@@ -53,6 +53,50 @@ class TestSecurity(unittest.TestCase):
             self.assertTrue(db2.delete_user("guest1"))
             self.assertIsNone(db2.get_user("guest1"))
 
+    def test_tunnel_dns_timeout_diagnosis(self):
+        from servers.tunnel import CloudflareQuickTunnel
+
+        msg = CloudflareQuickTunnel._diagnose_error(
+            [
+                '2026-12-12T07:01:23Z ERR Failed to fetch features error="lookup cfd-features.argotunnel.com on 8.8.8.8:53: read udp 192.0.0.8:33432->8.8.8.8:53: i/o timeout"'
+            ],
+            "fallback",
+        )
+        self.assertIn("8.8.8.8:53", msg)
+        self.assertIn("Wi-Fi Hotspot", msg)
+
+    def test_cheroot_ebadf_flush_guard(self):
+        import errno
+        import types
+        from core.compat import patch_cheroot_module
+
+        class FakeSock:
+            def fileno(self):
+                return 12
+
+        class FakeRaw:
+            closed = False
+            _sock = FakeSock()
+
+        class DummyBufferedWriter:
+            def __init__(self):
+                self.raw = FakeRaw()
+                self._write_buf = bytearray(b"HTTP/1.1 200 OK\r\n")
+
+            def _flush_unlocked(self):
+                raise OSError(errno.EBADF, "Bad file descriptor")
+
+            def close(self):
+                self._flush_unlocked()
+
+        fake_mod = types.SimpleNamespace(BufferedWriter=DummyBufferedWriter)
+        patch_cheroot_module(fake_mod)
+
+        writer = DummyBufferedWriter()
+        writer._flush_unlocked()
+        self.assertEqual(len(writer._write_buf), 0)
+        writer.close()
+
 
 if __name__ == "__main__":
     unittest.main()

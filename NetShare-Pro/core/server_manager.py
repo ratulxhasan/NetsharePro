@@ -74,14 +74,14 @@ class ServerManager:
         for name in ("http", "ftp", "sftp", "webdav"):
             self.stop_server(name)
 
-    def start_public_tunnel(self, localhost_only: bool = True) -> str:
+    def start_public_tunnel(self, localhost_only: bool = True, provider: str = "cloudflared") -> str:
         http_port = int(self.config_manager.get("servers", {}).get("http", {}).get("port", 8080))
         desired_host = "127.0.0.1" if localhost_only else "0.0.0.0"
         if self.http.is_running and self.http.status().get("host") != desired_host:
             self.http.stop()
         if not self.http.is_running:
             self.http.start(host=desired_host, port=http_port)
-        return self.tunnel.start(target_port=http_port)
+        return self.tunnel.start(target_port=http_port, provider=provider)
 
     def stop_public_tunnel(self) -> None:
         self.tunnel.stop()

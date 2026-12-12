@@ -330,19 +330,26 @@ function jumpSection(sec) {
   }
 }
 
-async function toggleServer(name, action, btnEl = null) {
+async function toggleServer(name, action, btnEl = null, provider = "cloudflared") {
   const label = action === "start" ? "Starting..." : action === "stop" ? "Stopping..." : "Restarting...";
   setBtnBusy(btnEl, true, label);
+  const fetchOpts = { method: "POST" };
+  if (name === "tunnel" && action === "start") {
+    fetchOpts.headers = { "Content-Type": "application/json" };
+    fetchOpts.body = JSON.stringify({ provider, localhost_only: false });
+  }
+  const timeoutMs = name === "tunnel" ? 45000 : 15000;
   try {
-    const res = await apiJson(`/api/servers/${name}/${action}`, { method: "POST" });
+    const res = await apiJson(`/api/servers/${name}/${action}`, fetchOpts, timeoutMs);
     const msg = res && res.public_url
       ? `Tunnel active: ${res.public_url}`
       : `${name.toUpperCase()} ${action} completed.`;
+    await renderCurrentSection();
     showNotice(msg, "success");
     showToast(msg, "success");
-    await renderCurrentSection();
   } catch (err) {
     const msg = err.message || `Failed to ${action} ${name}.`;
+    await renderCurrentSection().catch(() => {});
     showNotice(msg, "error");
     showToast(msg, "error");
   } finally {
@@ -583,6 +590,13 @@ async function renderProtocol(container, proto, overview) {
   const ip = overview.network.local_ip || "127.0.0.1";
 
   if (proto === "tunnel") {
+    const httpPort = overview.servers?.http?.port || 8080;
+    const lanShareLinks = (lanList.length ? lanList : [{ label: "Local LAN", interface: "lan", ip }])
+      .map(
+        (l) =>
+          `<li class="mono">${esc(l.label)} (${esc(l.interface)}): <a href="http://${esc(l.ip)}:${esc(httpPort)}/share" target="_blank" style="color:#a5b4fc">http://${esc(l.ip)}:${esc(httpPort)}/share</a></li>`
+      )
+      .join("");
     let qrHtml = "";
     let qrErr = "";
     if (info.public_url) {
@@ -595,17 +609,24 @@ async function renderProtocol(container, proto, overview) {
     }
     container.innerHTML = `
       <div class="card row-between">
-        <div>
-          <h3>Cloudflare Quick Tunnel (Public HTTPS)</h3>
-          <p class="muted" style="margin:0">cloudflared installed: ${info.installed ? "Yes" : "No"} · Status: ${running ? "Running" : "Stopped"} · Registered: ${info.registered ? "Yes" : "Pending"}</p>
+        <div style="flex:1;min-width:240px">
+          <h3>Public HTTPS Access (${esc(info.provider === "ssh" ? "SSH Tunnel" : "Cloudflare Quick Tunnel")})</h3>
+          <p class="muted" style="margin:0">cloudflared: ${info.installed ? "Yes" : "No"} · ssh: ${info.ssh_installed ? "Yes" : "No"} · Status: ${running ? "Running" : "Stopped"} · Registered: ${info.registered ? "Yes" : "Pending"}</p>
           ${info.public_url ? `<p class="mono" style="margin:8px 0 0"><a href="${esc(info.public_url)}" target="_blank" style="color:#818cf8">${esc(info.public_url)}</a></p>` : ""}
-          ${info.last_error ? `<p class="error-msg">${esc(info.last_error)}</p>` : ""}
+          ${info.last_error ? `<div class="notice-banner error" style="margin-top:10px;margin-bottom:0">${esc(info.last_error)}</div>` : ""}
         </div>
         <div class="row-gap">
-          <button type="button" class="${running ? "btn-danger" : ""}" onclick="toggleServer('tunnel','${running ? "stop" : "start"}', this)">
-            ${running ? "Stop Tunnel" : "Start Quick Tunnel"}
-          </button>
+          ${running
+            ? `<button type="button" class="btn-danger" onclick="toggleServer('tunnel','stop', this)">Stop Tunnel</button>`
+            : `<button type="button" onclick="toggleServer('tunnel','start', this, 'cloudflared')">Start Quick Tunnel</button>
+               ${info.ssh_installed ? `<button type="button" class="btn-secondary" onclick="toggleServer('tunnel','start', this, 'ssh')">SSH Fallback (Mobile Data)</button>` : ""}`
+          }
         </div>
+      </div>
+      <div class="card">
+        <h3>Wi-Fi &amp; Mobile Hotspot Direct Share (No Internet Tunnel Needed)</h3>
+        <p class="muted" style="margin:0 0 8px">If SIM mobile data blocks Cloudflare DNS (8.8.8.8:53 timeout), turn on your phone's <strong>Wi-Fi Hotspot</strong> and open this address on nearby devices:</p>
+        <ul style="padding-left:18px;margin:0;font-size:0.84rem;line-height:1.7">${lanShareLinks}</ul>
       </div>
       ${qrHtml ? `<div class="card"><h3>Scan QR on Remote Phone</h3>${qrHtml}</div>` : qrErr ? `<div class="notice-banner error">${esc(qrErr)}</div>` : ""}
       <div class="card">

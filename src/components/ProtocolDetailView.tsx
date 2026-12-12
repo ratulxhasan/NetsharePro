@@ -77,7 +77,7 @@ export function ProtocolDetailView({
       const data = await apiRequest<{ error?: string; publicUrl?: string }>(
         `/api/servers/${protocol}/${action}`,
         token,
-        { method: 'POST' }
+        { method: 'POST', timeoutMs: protocol === 'tunnel' ? 45000 : 15000 }
       );
       if (data.error) {
         setError(data.error);

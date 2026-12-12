@@ -812,22 +812,43 @@ async function startServer() {
   });
 
   // --- Browser HTTP File Sharing Portal (/share) ---
-  function renderShareLogin(errorMsg = '', nextUrl = '/share', status = 200): string {
-    const errHtml = errorMsg ? `<div class="err">${escapeHtml(errorMsg)}</div>` : '';
-    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  function formatShareBytes(bytes: number): string {
+    if (!bytes) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let val = bytes;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx += 1;
+    }
+    return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(1)} ${units[idx]}`;
+  }
+
+  function renderShareLogin(errorMsg = '', nextUrl = '/share', _status = 200): string {
+    const errHtml = errorMsg ? `<div class="err" role="alert">${escapeHtml(errorMsg)}</div>` : '';
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>NetShare Pro — Sign In</title>
-<style>*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;background:#090d16;color:#f1f5f9;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px}
-.card{width:100%;max-width:380px;background:#111827;border:1px solid #1e293b;border-radius:14px;padding:24px}
-h1{font-size:1.2rem;margin:0 0 6px}.sub{font-size:.82rem;color:#94a3b8;margin-bottom:18px}
-label{display:block;font-size:.8rem;color:#94a3b8;margin-bottom:12px}
-input{width:100%;margin-top:6px;padding:10px 12px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#f8fafc;font-size:.92rem}
-button{width:100%;padding:11px;border-radius:8px;border:0;background:#4f46e5;color:#fff;font-weight:600;font-size:.92rem;cursor:pointer;margin-top:4px}
-.err{background:#450a0a;border:1px solid #991b1b;color:#fca5a5;padding:9px 11px;border-radius:8px;font-size:.82rem;margin-bottom:14px}</style></head><body>
-<div class="card"><h1>NetShare Pro · File Access</h1><div class="sub">Sign in with your authorized username and password to view and download shared files.</div>${errHtml}
-<form method="post" action="/share/login"><input type="hidden" name="next" value="${escapeHtml(nextUrl)}">
-<label>Username<input type="text" name="username" autocomplete="username" required autofocus></label>
-<label>Password<input type="password" name="password" autocomplete="current-password" required></label>
-<button type="submit">Sign In</button></form></div></body></html>`;
+<style>*{box-sizing:border-box}body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#090d16;color:#f1f5f9;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+.card{width:100%;max-width:420px;background:#111827;border:1px solid rgba(148,163,184,0.16);border-radius:16px;padding:28px;box-shadow:0 24px 60px rgba(0,0,0,0.45)}
+.brand{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.ico{width:40px;height:40px;border-radius:10px;background:rgba(99,102,241,0.16);border:1px solid rgba(99,102,241,0.35);color:#a5b4fc;display:grid;place-items:center;flex-shrink:0}
+h1{font-size:1.25rem;margin:0}.sub{font-size:.86rem;color:#94a3b8;margin:8px 0 20px;line-height:1.5}
+label{display:block;font-size:.82rem;color:#94a3b8;margin-bottom:14px}
+input{width:100%;margin-top:6px;padding:11px 13px;min-height:44px;border-radius:10px;border:1px solid rgba(148,163,184,0.24);background:#090d16;color:#f8fafc;font-size:.95rem;outline:none}
+input:focus{border-color:#6366f1}
+button{width:100%;padding:12px 16px;min-height:46px;border-radius:10px;border:0;background:#4f46e5;color:#fff;font-weight:600;font-size:.95rem;cursor:pointer;margin-top:4px;transition:background-color .15s}
+button:hover:not(:disabled){background:#6366f1}button:disabled{opacity:.65;cursor:not-allowed}
+.err{background:rgba(127,29,29,0.32);border:1px solid rgba(244,63,94,0.45);color:#fecdd3;padding:10px 12px;border-radius:10px;font-size:.84rem;margin-bottom:16px}</style></head><body>
+<div class="card">
+  <div class="brand">
+    <div class="ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+    <h1>NetShare Pro · File Access</h1>
+  </div>
+  <div class="sub">Sign in with your authorized username and password to browse, preview, and download shared files.</div>${errHtml}
+  <form method="post" action="/share/login" onsubmit="var b=document.getElementById('loginBtn');if(b){b.disabled=true;b.textContent='Signing In...';}"><input type="hidden" name="next" value="${escapeHtml(nextUrl)}">
+  <label>Username<input type="text" name="username" autocomplete="username" required autofocus></label>
+  <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+  <button id="loginBtn" type="submit">Sign In</button></form></div></body></html>`;
   }
 
   function authenticateShare(req: Request, res: Response): string | null {
@@ -970,20 +991,72 @@ button{width:100%;padding:11px;border-radius:8px;border:0;background:#4f46e5;col
               return true;
             });
 
-      const rows = items
-        .map((it) => {
-          const safeName = escapeHtml(it.name);
-          const enc = encodeURIComponent(it.path);
-          const size = it.isDir ? 'Folder' : `${it.size.toLocaleString()} B`;
-          if (it.isDir) {
-            return `<tr><td><a href="/share?path=${enc}&media=${encodeURIComponent(media)}">📁 ${safeName}</a></td><td>${size}</td><td>${escapeHtml(it.modified.slice(0, 19).replace('T', ' '))}</td><td style="text-align:right"><a class="btn-link" href="/share?path=${enc}">Open</a></td></tr>`;
+      let parentHref = '';
+      if (rel) {
+        const cleanRel = rel.replace(/^\/+|\/+$/g, '');
+        const parentPath = cleanRel.includes('/') ? cleanRel.slice(0, cleanRel.lastIndexOf('/')) : '';
+        parentHref = `/share?path=${encodeURIComponent(parentPath)}&media=${encodeURIComponent(media)}`;
+      }
+
+      const crumbs: string[] = [`<a class="crumb" href="/share?media=${encodeURIComponent(media)}">Root</a>`];
+      if (rel) {
+        const segs = rel.split('/').filter(Boolean);
+        const acc: string[] = [];
+        for (const seg of segs) {
+          acc.push(seg);
+          crumbs.push(
+            `<span class="crumb-sep">/</span><a class="crumb" href="/share?path=${encodeURIComponent(acc.join('/'))}&media=${encodeURIComponent(media)}">${escapeHtml(seg)}</a>`
+          );
+        }
+      }
+
+      const rowsHtml: string[] = [];
+      const cardsHtml: string[] = [];
+      for (const it of items) {
+        const safeName = escapeHtml(it.name);
+        const enc = encodeURIComponent(it.path);
+        const sizeStr = it.isDir ? 'Folder' : formatShareBytes(it.size);
+        const modStr = escapeHtml(it.modified.slice(0, 16).replace('T', ' '));
+        if (it.isDir) {
+          const folderHref = `/share?path=${enc}&media=${encodeURIComponent(media)}`;
+          rowsHtml.push(
+            `<tr><td><a class="item-link" href="${folderHref}">📁 <span>${safeName}</span></a><div class="mob-meta">Folder</div></td>` +
+              `<td class="mono col-hide-mob">${sizeStr}</td><td class="mono col-hide-tab">${modStr}</td>` +
+              `<td style="text-align:right"><div class="row-actions"><a class="btn-link" href="${folderHref}">Open</a></div></td></tr>`
+          );
+          cardsHtml.push(
+            `<div class="grid-card"><a class="thumb-box" href="${folderHref}"><span class="thumb-ico">📁</span></a>` +
+              `<div class="card-body"><a class="card-title" href="${folderHref}">${safeName}</a><div class="card-meta">Folder</div>` +
+              `<div class="card-actions"><a class="btn-link full" href="${folderHref}">Open Folder</a></div></div></div>`
+          );
+        } else {
+          const mtype = isPhoto(it.name) ? 'photo' : isVideo(it.name) ? 'video' : isAudio(it.name) ? 'audio' : 'document';
+          const icon = mtype === 'photo' ? '🖼️' : mtype === 'video' ? '🎬' : mtype === 'audio' ? '🎵' : '📄';
+          const pvHref = `/share/preview?path=${enc}`;
+          const dlHref = `/share/download?path=${enc}`;
+          const previewBtn =
+            mtype !== 'document'
+              ? `<button type="button" class="btn-link" onclick="openPreview('${pvHref}','${mtype}','${dlHref}',this.dataset.name)" data-name="${safeName}">View</button> `
+              : '';
+          rowsHtml.push(
+            `<tr><td><a class="item-link" href="${dlHref}">${icon} <span>${safeName}</span></a><div class="mob-meta mono">${sizeStr} · ${modStr}</div></td>` +
+              `<td class="mono col-hide-mob">${sizeStr}</td><td class="mono col-hide-tab">${modStr}</td>` +
+              `<td style="text-align:right;white-space:nowrap"><div class="row-actions">${previewBtn}<a class="btn-dl" href="${dlHref}">Download</a></div></td></tr>`
+          );
+          let thumb = `<a class="thumb-box" href="${dlHref}"><span class="thumb-ico">📄</span></a>`;
+          if (mtype === 'photo') {
+            thumb = `<button type="button" class="thumb-box thumb-btn" onclick="openPreview('${pvHref}','photo','${dlHref}',this.dataset.name)" data-name="${safeName}"><img loading="lazy" src="${pvHref}" alt="${safeName}"></button>`;
+          } else if (mtype === 'video') {
+            thumb = `<button type="button" class="thumb-box thumb-btn" onclick="openPreview('${pvHref}','video','${dlHref}',this.dataset.name)" data-name="${safeName}"><span class="thumb-ico">🎬</span><span class="thumb-tag">VIDEO</span></button>`;
+          } else if (mtype === 'audio') {
+            thumb = `<button type="button" class="thumb-box thumb-btn" onclick="openPreview('${pvHref}','audio','${dlHref}',this.dataset.name)" data-name="${safeName}"><span class="thumb-ico">🎵</span><span class="thumb-tag">AUDIO</span></button>`;
           }
-          const isMedia = isPhoto(it.name) || isVideo(it.name) || isAudio(it.name);
-          const icon = isPhoto(it.name) ? '🖼️' : isVideo(it.name) ? '🎬' : isAudio(it.name) ? '🎵' : '📄';
-          const previewBtn = isMedia ? `<a class="btn-link" href="/share/preview?path=${enc}" target="_blank">View</a> ` : '';
-          return `<tr><td><a href="/share/download?path=${enc}">${icon} ${safeName}</a></td><td>${size}</td><td>${escapeHtml(it.modified.slice(0, 19).replace('T', ' '))}</td><td style="text-align:right;white-space:nowrap">${previewBtn}<a class="btn-dl" href="/share/download?path=${enc}">Download</a></td></tr>`;
-        })
-        .join('');
+          cardsHtml.push(
+            `<div class="grid-card">${thumb}<div class="card-body"><div class="card-title" title="${safeName}">${safeName}</div>` +
+              `<div class="card-meta mono">${sizeStr}</div><div class="card-actions">${previewBtn}<a class="btn-dl" href="${dlHref}">Download</a></div></div></div>`
+          );
+        }
+      }
 
       const tabs = [
         ['all', 'All Files'],
@@ -998,24 +1071,143 @@ button{width:100%;padding:11px;border-radius:8px;border:0;background:#4f46e5;col
         .join('');
 
       const logoutBtn = cfg.servers.http.requireAuth ? `<a class="btn-link" href="/share/logout">Sign Out</a>` : '';
+      const emptyMsg = 'No matching files or folders found.';
 
-      res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NetShare Pro — Shared Media & Files</title>
-<style>body{font-family:system-ui,sans-serif;background:#090d16;color:#f1f5f9;margin:0;padding:20px}
-.wrap{max-width:960px;margin:0 auto}.hdr{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.sub{font-size:13px;color:#94a3b8;margin-top:4px}.bar{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
-.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.tab{padding:7px 12px;border-radius:8px;background:#111827;border:1px solid #1e293b;color:#94a3b8;font-size:13px}.tab.active{background:#4f46e5;border-color:#4f46e5;color:#fff}
-input,button{padding:9px 12px;border-radius:8px;border:1px solid #334155;background:#111827;color:#f1f5f9}
+      res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>NetShare Pro — Shared Media &amp; Files</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#090d16;color:#e2e8f0;margin:0;line-height:1.5}
+.topbar{position:sticky;top:0;z-index:20;background:rgba(11,16,27,0.92);backdrop-filter:blur(10px);border-bottom:1px solid rgba(148,163,184,0.14);padding:12px 16px}
+.wrap{max-width:1600px;width:100%;margin:0 auto}
+.hdr{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:1.12rem;margin:0}
+.sub{font-size:.8rem;color:#94a3b8;margin-top:2px}
+.main{padding:16px;display:flex;flex-direction:column;gap:14px}
+.crumbs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:.82rem;color:#94a3b8}
+.crumb{color:#a5b4fc;font-weight:500;padding:4px 6px;border-radius:6px;background:rgba(99,102,241,0.1)}
+.crumb-sep{color:#475569}
+.controls-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab,.view-btn{padding:8px 14px;min-height:38px;display:inline-flex;align-items:center;border-radius:9px;background:#111827;border:1px solid rgba(148,163,184,0.16);color:#94a3b8;text-decoration:none;font-size:.82rem;font-weight:500;cursor:pointer}
+.tab.active,.view-btn.active{background:#4f46e5;border-color:#4f46e5;color:#fff}
+.view-switch{display:inline-flex;gap:4px}
+.bar{display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:center}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.search-form{flex:1;min-width:240px}
+.search-form input[type="search"]{flex:1;min-width:160px;max-width:420px}
+input,button{padding:9px 13px;min-height:42px;border-radius:9px;border:1px solid rgba(148,163,184,0.22);background:#111827;color:#f8fafc;font-size:.88rem}
 button{background:#4f46e5;border-color:#4f46e5;cursor:pointer;font-weight:600}
-table{width:100%;border-collapse:collapse;background:#111827;border:1px solid #1e293b}
-th,td{padding:11px 14px;border-bottom:1px solid #1e293b;text-align:left;font-size:14px}
-a{color:#818cf8;text-decoration:none}.btn-dl{padding:5px 10px;background:#4f46e5;color:#fff;border-radius:6px;font-size:12px}.btn-link{padding:5px 10px;background:#1e293b;color:#e2e8f0;border-radius:6px;font-size:12px}</style></head><body><div class="wrap">
-<div class="hdr"><div><h1>NetShare Pro · Shared Media & Files</h1><div class="sub">Signed in as <strong>${escapeHtml(activeUser)}</strong></div></div>${logoutBtn}</div>
-<div class="tabs">${tabs}</div>
-<div class="bar"><form method="get" action="/share" style="display:flex;gap:8px"><input type="hidden" name="path" value="${escapeHtml(rel)}"><input type="hidden" name="media" value="${escapeHtml(media)}">
-<input type="search" name="q" value="${escapeHtml(q)}" placeholder="Search photos, videos, files..."><button type="submit">Search</button></form></div>
-<table><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th style="text-align:right">Action</th></tr></thead><tbody>${rows || '<tr><td colspan="4">Empty folder</td></tr>'}</tbody></table>
-</div></body></html>`);
+button:disabled{opacity:.6;cursor:not-allowed}
+a{color:#a5b4fc;text-decoration:none}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;font-size:.8rem}
+.btn-dl,.btn-link{display:inline-flex;align-items:center;justify-content:center;padding:7px 12px;min-height:36px;border-radius:8px;font-size:.78rem;font-weight:600;border:0;cursor:pointer}
+.btn-dl{background:#4f46e5;color:#fff}
+.btn-link{background:#1e293b;color:#e2e8f0}
+.full{width:100%}
+.row-actions{display:inline-flex;gap:6px;align-items:center}
+.table-wrap{overflow-x:auto;background:#111827;border:1px solid rgba(148,163,184,0.15);border-radius:12px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:12px 14px;text-align:left;border-bottom:1px solid rgba(148,163,184,0.12);font-size:.88rem}
+th{color:#94a3b8;font-size:.78rem;font-weight:600}
+tr:last-child td{border-bottom:0}
+.item-link{display:inline-flex;align-items:center;gap:8px;font-weight:500;word-break:break-word}
+.mob-meta{display:none;color:#94a3b8;font-size:.74rem;margin-top:3px}
+.grid-wrap{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:14px}
+.grid-card{background:#111827;border:1px solid rgba(148,163,184,0.15);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.thumb-box{height:148px;background:#0b101b;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;border:0;width:100%;padding:0;overflow:hidden}
+.thumb-btn{cursor:pointer}
+.thumb-box img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb-ico{font-size:2.4rem}
+.thumb-tag{margin-top:6px;font-size:.68rem;font-weight:700;letter-spacing:.06em;color:#94a3b8}
+.card-body{padding:12px;display:flex;flex-direction:column;gap:8px;flex:1}
+.card-title{font-size:.84rem;font-weight:600;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-meta{font-size:.76rem;color:#94a3b8}
+.card-actions{margin-top:auto;display:flex;gap:6px}
+.card-actions .btn-dl,.card-actions .btn-link{flex:1}
+.empty-box{background:#111827;border:1px solid rgba(148,163,184,0.15);border-radius:12px;padding:32px 16px;text-align:center;color:#94a3b8;font-size:.88rem}
+.modal{position:fixed;inset:0;z-index:50;background:rgba(2,6,23,0.88);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:16px}
+.modal.open{display:flex}
+.modal-card{width:100%;max-width:1100px;max-height:92vh;background:#111827;border:1px solid rgba(148,163,184,0.22);border-radius:14px;display:flex;flex-direction:column;overflow:hidden}
+.modal-hdr{padding:12px 16px;border-bottom:1px solid rgba(148,163,184,0.15);display:flex;align-items:center;justify-content:space-between;gap:12px}
+.modal-title{font-size:.9rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modal-body{padding:16px;display:flex;align-items:center;justify-content:center;overflow:auto;background:#090d16;min-height:220px}
+.modal-body img,.modal-body video{max-width:100%;max-height:72vh;border-radius:8px}
+.modal-body audio{width:100%;max-width:520px}
+@media (min-width:1200px){.main{padding:22px 28px}.topbar{padding:14px 28px}}
+@media (max-width:860px){.col-hide-tab{display:none}}
+@media (max-width:640px){
+  .col-hide-mob{display:none}
+  .mob-meta{display:block}
+  .grid-wrap{grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px}
+  .thumb-box{height:120px}
+  .search-form{width:100%}
+  .btn-dl,.btn-link{min-height:40px;padding:8px 11px}
+}
+</style></head><body>
+<header class="topbar"><div class="wrap hdr">
+  <div>
+    <h1>NetShare Pro · Shared Files &amp; Media</h1>
+    <div class="sub">Signed in as <strong>${escapeHtml(activeUser)}</strong> · ${items.length} items</div>
+  </div>
+  <div class="row">${parentHref ? `<a class="btn-link" href="${parentHref}">Up Folder</a>` : ''}${logoutBtn}</div>
+</div></header>
+<main class="wrap main">
+  <div class="crumbs">${crumbs.join('')}</div>
+  <div class="controls-row">
+    <div class="tabs">${tabs}</div>
+    <div class="view-switch">
+      <button type="button" id="viewListBtn" class="view-btn" onclick="setView('list')">List</button>
+      <button type="button" id="viewGridBtn" class="view-btn" onclick="setView('grid')">Grid</button>
+    </div>
+  </div>
+  <div class="bar">
+    <form method="get" action="/share" class="row search-form" onsubmit="var b=this.querySelector('button');if(b){b.disabled=true;b.textContent='Searching...';}">
+      <input type="hidden" name="path" value="${escapeHtml(rel)}"><input type="hidden" name="media" value="${escapeHtml(media)}">
+      <input type="search" name="q" value="${escapeHtml(q)}" placeholder="Search photos, videos, files..."><button type="submit">Search</button>
+    </form>
+  </div>
+  <div id="listView" class="table-wrap"><table><thead><tr><th>Name</th><th class="col-hide-mob">Size</th><th class="col-hide-tab">Modified</th><th style="text-align:right">Action</th></tr></thead>
+  <tbody>${rowsHtml.join('') || `<tr><td colspan="4">${emptyMsg}</td></tr>`}</tbody></table></div>
+  <div id="gridView" class="grid-wrap" style="display:none">${cardsHtml.join('') || `<div class="empty-box" style="grid-column:1/-1">${emptyMsg}</div>`}</div>
+</main>
+<div id="previewModal" class="modal" onclick="if(event.target===this)closePreview()">
+  <div class="modal-card">
+    <div class="modal-hdr">
+      <div id="pvTitle" class="modal-title">Preview</div>
+      <div class="row"><a id="pvDl" class="btn-dl" href="#">Download</a><button type="button" class="btn-link" onclick="closePreview()">Close</button></div>
+    </div>
+    <div id="pvBody" class="modal-body"></div>
+  </div>
+</div>
+<script>
+function setView(mode){
+  try{localStorage.setItem('ns_share_view',mode);}catch(e){}
+  var isGrid=(mode==='grid');
+  document.getElementById('listView').style.display=isGrid?'none':'block';
+  document.getElementById('gridView').style.display=isGrid?'grid':'none';
+  document.getElementById('viewGridBtn').classList.toggle('active',isGrid);
+  document.getElementById('viewListBtn').classList.toggle('active',!isGrid);
+}
+function openPreview(url,type,dlUrl,name){
+  var m=document.getElementById('previewModal'),b=document.getElementById('pvBody'),t=document.getElementById('pvTitle'),d=document.getElementById('pvDl');
+  t.textContent=name||'Preview'; d.href=dlUrl; b.innerHTML='';
+  if(type==='photo'){var img=document.createElement('img');img.src=url;img.alt=name||'';b.appendChild(img);}
+  else if(type==='video'){var v=document.createElement('video');v.src=url;v.controls=true;v.playsInline=true;v.autoplay=true;b.appendChild(v);}
+  else if(type==='audio'){var a=document.createElement('audio');a.src=url;a.controls=true;a.autoplay=true;b.appendChild(a);}
+  m.classList.add('open');
+}
+function closePreview(){
+  var m=document.getElementById('previewModal'),b=document.getElementById('pvBody');
+  m.classList.remove('open'); b.innerHTML='';
+}
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closePreview();});
+(function(){
+  var saved=null; try{saved=localStorage.getItem('ns_share_view');}catch(e){}
+  var defaultMode=(saved==='grid'||saved==='list')?saved:(${media === 'photo' || media === 'video' ? 'true' : 'false'}?'grid':'list');
+  setView(defaultMode);
+})();
+</script></body></html>`);
     } catch (err: unknown) {
       res.status(400).send(escapeHtml((err as Error).message));
     }

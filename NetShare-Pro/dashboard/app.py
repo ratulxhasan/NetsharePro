@@ -181,14 +181,21 @@ class DashboardService:
                     if name == "tunnel":
                         body = request.get_json(silent=True) or {}
                         localhost_only = bool(body.get("localhost_only", False))
-                        url = self.server_manager.start_public_tunnel(localhost_only=localhost_only)
-                        qr = generate_qr_data_url(url) if url else None
+                        provider = str(body.get("provider") or "cloudflared")
+                        url = self.server_manager.start_public_tunnel(
+                            localhost_only=localhost_only, provider=provider
+                        )
+                        statuses = self.server_manager.get_all_statuses()
+                        if not url:
+                            detail = statuses.get("tunnel", {}).get("last_error") or "Failed to obtain public tunnel URL."
+                            return jsonify({"ok": False, "detail": detail, "servers": statuses}), 502
+                        qr = generate_qr_data_url(url)
                         return jsonify(
                             {
-                                "ok": bool(url),
+                                "ok": True,
                                 "public_url": url,
                                 "qr": qr,
-                                "servers": self.server_manager.get_all_statuses(),
+                                "servers": statuses,
                             }
                         )
                     self.server_manager.start_server(name)
@@ -469,6 +476,9 @@ class DashboardService:
         if self._running:
             return
         from cheroot import wsgi  # type: ignore
+        from core.compat import patch_cheroot_socket_flush
+
+        patch_cheroot_socket_flush()
 
         cfg = self.config_manager.get("servers", {}).get("dashboard", {})
         bind_host = host or cfg.get("host", "127.0.0.1")

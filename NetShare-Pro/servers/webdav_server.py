@@ -37,6 +37,9 @@ class WebDAVServerService:
         from cheroot import wsgi  # type: ignore
         from wsgidav.dc.base_dc import BaseDomainController  # type: ignore
         from wsgidav.wsgidav_app import WsgiDAVApp  # type: ignore
+        from core.compat import patch_cheroot_socket_flush
+
+        patch_cheroot_socket_flush()
 
         cfg = self.config_manager.get("servers", {}).get("webdav", {})
         self._host = host or cfg.get("host", "0.0.0.0")

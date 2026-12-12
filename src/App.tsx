@@ -402,7 +402,8 @@ function DashboardShell() {
               type="button"
               onClick={() => fetchOverview({ manual: true })}
               disabled={refreshing || busyKey !== null}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700/70 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              aria-label="Refresh telemetry"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700/70 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">{refreshing ? 'Syncing...' : 'Refresh'}</span>
@@ -411,7 +412,7 @@ function DashboardShell() {
               type="button"
               onClick={() => handleBulkAction(anyRunning ? 'stop' : 'start')}
               disabled={busyKey !== null}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+              className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 min-h-[38px] text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
                 anyRunning
                   ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700/70'
                   : 'bg-indigo-600 hover:bg-indigo-500 text-white'
@@ -422,13 +423,24 @@ function DashboardShell() {
               ) : (
                 <Power className="w-3.5 h-3.5" />
               )}
-              {busyKey === 'all:start'
-                ? 'Starting All...'
-                : busyKey === 'all:stop'
-                ? 'Stopping All...'
-                : anyRunning
-                ? 'Stop All Servers'
-                : 'Start All Servers'}
+              <span className="sm:hidden">
+                {busyKey === 'all:start'
+                  ? 'Starting...'
+                  : busyKey === 'all:stop'
+                  ? 'Stopping...'
+                  : anyRunning
+                  ? 'Stop All'
+                  : 'Start All'}
+              </span>
+              <span className="hidden sm:inline">
+                {busyKey === 'all:start'
+                  ? 'Starting All...'
+                  : busyKey === 'all:stop'
+                  ? 'Stopping All...'
+                  : anyRunning
+                  ? 'Stop All Servers'
+                  : 'Start All Servers'}
+              </span>
             </button>
           </div>
         </header>
@@ -440,7 +452,7 @@ function DashboardShell() {
           )}
         </div>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-[1680px] w-full mx-auto space-y-5">
           {overviewError && (
             <ErrorBanner
               message={overviewError}

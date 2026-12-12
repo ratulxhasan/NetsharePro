@@ -147,23 +147,24 @@ def main() -> None:
             elif choice == "5":
                 st = srv_mgr.tunnel.status()
                 console.print(
-                    f"\nCloudflare Quick Tunnel — Installed: {st['installed']} · Running: {st['running']} · Registered: {st.get('registered', False)}"
+                    f"\nPublic Access Tunnel ({st.get('provider', 'cloudflared')}) — cloudflared: {st['installed']} · ssh: {st.get('ssh_installed', False)} · Running: {st['running']}"
                 )
                 if st["public_url"]:
                     console.print(f"Public URL: [bold green]{st['public_url']}[/bold green]")
                 if st.get("last_error"):
                     console.print(f"[yellow]Last Notice: {st['last_error']}[/yellow]")
-                act = Prompt.ask("Action", choices=["start", "stop", "logs", "back"], default="back")
-                if act == "start":
+                act = Prompt.ask("Action", choices=["start", "ssh", "stop", "logs", "back"], default="back")
+                if act in {"start", "ssh"}:
+                    provider = "ssh" if act == "ssh" else "cloudflared"
                     try:
                         allow_lan = Confirm.ask("Also keep local Wi-Fi/Hotspot access active?", default=True)
-                        console.print("[dim]Starting Cloudflare Quick Tunnel (HTTP/2 IPv4) and waiting for edge registration...[/dim]")
-                        url = srv_mgr.start_public_tunnel(localhost_only=not allow_lan)
+                        console.print(f"[dim]Starting {provider} HTTPS tunnel and waiting for public URL...[/dim]")
+                        url = srv_mgr.start_public_tunnel(localhost_only=not allow_lan, provider=provider)
                         if url:
                             console.print(f"[green]Public HTTPS URL (Ready):[/green] {url}")
                             console.print(generate_qr_ascii(url))
                         else:
-                            err = srv_mgr.tunnel.status().get("last_error") or "Unable to obtain Cloudflare Tunnel URL."
+                            err = srv_mgr.tunnel.status().get("last_error") or "Unable to obtain Public Tunnel URL."
                             console.print(f"[red]{err}[/red]")
                     except Exception as exc:
                         console.print(f"[red]{exc}[/red]")
