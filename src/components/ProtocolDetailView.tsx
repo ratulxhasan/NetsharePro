@@ -140,14 +140,14 @@ export function ProtocolDetailView({
         {tunnel.publicUrl && (
           <div className="bg-[#111827] border border-slate-800/80 rounded-xl p-6 flex flex-col sm:flex-row items-center justify-between gap-6">
             <div className="space-y-2">
-              <div className="text-xs text-slate-400">Temporary HTTPS Public URL</div>
+              <div className="text-xs text-slate-400">Temporary HTTPS Public URL (Visitor Portal)</div>
               <a
-                href={tunnel.publicUrl}
+                href={`${tunnel.publicUrl}/share`}
                 target="_blank"
                 rel="noreferrer"
                 className="text-sm font-mono text-indigo-400 hover:underline inline-flex items-center gap-1.5"
               >
-                {tunnel.publicUrl} <ExternalLink className="w-3.5 h-3.5" />
+                {tunnel.publicUrl}/share <ExternalLink className="w-3.5 h-3.5" />
               </a>
               {tunnel.accessToken && (
                 <div className="text-xs text-slate-400">

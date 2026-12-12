@@ -30,11 +30,27 @@ function escapeHtml(value: string): string {
 }
 
 function getClientIp(req: Request): string {
+  const remote = req.ip || req.socket.remoteAddress || '127.0.0.1';
+  if (remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1') {
+    const cfIp = req.headers['cf-connecting-ip'];
+    if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
+  }
   const xff = req.headers['x-forwarded-for'];
   if (typeof xff === 'string' && xff.trim()) {
     return xff.split(',')[0].trim();
   }
-  return req.ip || req.socket.remoteAddress || '127.0.0.1';
+  return remote;
+}
+
+function parseCookie(req: Request, name: string): string {
+  const raw = req.headers.cookie || '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0 && part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
 }
 
 function requireAuth(req: Request, res: Response, next: NextFunction): void {
@@ -112,6 +128,23 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: false }));
+
+  // Isolate Cloudflare Quick Tunnel traffic strictly to visitor /share portal
+  app.use((req, res, next) => {
+    const host = String(req.headers.host || '').toLowerCase();
+    if (host.endsWith('.trycloudflare.com')) {
+      if (req.path === '/' || req.path === '') {
+        res.redirect(302, '/share');
+        return;
+      }
+      if (!req.path.startsWith('/share')) {
+        res.status(403).send('Public tunnel only exposes authenticated /share file access.');
+        return;
+      }
+    }
+    next();
+  });
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -779,6 +812,66 @@ async function startServer() {
   });
 
   // --- Browser HTTP File Sharing Portal (/share) ---
+  function renderShareLogin(errorMsg = '', nextUrl = '/share', status = 200): string {
+    const errHtml = errorMsg ? `<div class="err">${escapeHtml(errorMsg)}</div>` : '';
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NetShare Pro — Sign In</title>
+<style>*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;background:#090d16;color:#f1f5f9;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px}
+.card{width:100%;max-width:380px;background:#111827;border:1px solid #1e293b;border-radius:14px;padding:24px}
+h1{font-size:1.2rem;margin:0 0 6px}.sub{font-size:.82rem;color:#94a3b8;margin-bottom:18px}
+label{display:block;font-size:.8rem;color:#94a3b8;margin-bottom:12px}
+input{width:100%;margin-top:6px;padding:10px 12px;border-radius:8px;border:1px solid #334155;background:#090d16;color:#f8fafc;font-size:.92rem}
+button{width:100%;padding:11px;border-radius:8px;border:0;background:#4f46e5;color:#fff;font-weight:600;font-size:.92rem;cursor:pointer;margin-top:4px}
+.err{background:#450a0a;border:1px solid #991b1b;color:#fca5a5;padding:9px 11px;border-radius:8px;font-size:.82rem;margin-bottom:14px}</style></head><body>
+<div class="card"><h1>NetShare Pro · File Access</h1><div class="sub">Sign in with your authorized username and password to view and download shared files.</div>${errHtml}
+<form method="post" action="/share/login"><input type="hidden" name="next" value="${escapeHtml(nextUrl)}">
+<label>Username<input type="text" name="username" autocomplete="username" required autofocus></label>
+<label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+<button type="submit">Sign In</button></form></div></body></html>`;
+  }
+
+  function authenticateShare(req: Request, res: Response): string | null {
+    const cookieToken = parseCookie(req, 'ns_share_token');
+    if (cookieToken) {
+      const sess = store.getSession(cookieToken);
+      if (sess) return sess.username;
+    }
+
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Basic ')) {
+      const decoded = Buffer.from(authHeader.slice(6), 'base64').toString('utf-8');
+      const idx = decoded.indexOf(':');
+      const user = (idx >= 0 ? decoded.slice(0, idx) : '').trim();
+      const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
+      const ip = getClientIp(req);
+      const rate = store.isRateLimited(ip);
+      if (rate.limited) {
+        res.status(429).send(`Too many failed attempts. Retry in ${rate.retryAfter}s.`);
+        return null;
+      }
+      const shareCheck = store.verifyShareCredentials(user, pass);
+      if (!shareCheck.ok) {
+        store.recordLoginFailure(ip);
+        store.logAccess('share_auth_failed', ip, user, 'Invalid Basic auth');
+        res.setHeader('WWW-Authenticate', 'Basic realm="NetShare Pro File Share"');
+        res.status(401).send('Invalid credentials.');
+        return null;
+      }
+      store.resetRateLimit(ip);
+      return user;
+    }
+
+    const accept = String(req.headers.accept || '');
+    if (accept.includes('text/html')) {
+      const nextUrl = req.originalUrl && req.originalUrl.startsWith('/share') ? req.originalUrl : '/share';
+      res.status(401).send(renderShareLogin('', nextUrl, 401));
+      return null;
+    }
+    res.setHeader('WWW-Authenticate', 'Basic realm="NetShare Pro File Share"');
+    res.status(401).send('Authentication required.');
+    return null;
+  }
+
   function checkBasicAuth(req: Request, res: Response): string | null {
     const authHeader = req.headers.authorization || '';
     if (!authHeader.startsWith('Basic ')) {
@@ -788,7 +881,7 @@ async function startServer() {
     }
     const decoded = Buffer.from(authHeader.slice(6), 'base64').toString('utf-8');
     const idx = decoded.indexOf(':');
-    const user = idx >= 0 ? decoded.slice(0, idx) : '';
+    const user = (idx >= 0 ? decoded.slice(0, idx) : '').trim();
     const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
     const ip = getClientIp(req);
     const rate = store.isRateLimited(ip);
@@ -808,15 +901,55 @@ async function startServer() {
     return user;
   }
 
+  app.get('/share/login', (req, res) => {
+    const nextUrl = String(req.query.next || '/share');
+    const safeNext = nextUrl.startsWith('/share') && !nextUrl.startsWith('//') ? nextUrl : '/share';
+    res.send(renderShareLogin('', safeNext, 200));
+  });
+
+  app.post('/share/login', (req, res) => {
+    const ip = getClientIp(req);
+    const nextRaw = String(req.body?.next || '/share');
+    const safeNext = nextRaw.startsWith('/share') && !nextRaw.startsWith('//') ? nextRaw : '/share';
+    const rate = store.isRateLimited(ip);
+    if (rate.limited) {
+      res.status(429).send(renderShareLogin(`Too many failed attempts. Retry in ${rate.retryAfter}s.`, safeNext, 429));
+      return;
+    }
+    const user = String(req.body?.username || '').trim();
+    const pass = String(req.body?.password || '');
+    const shareCheck = store.verifyShareCredentials(user, pass);
+    if (!shareCheck.ok) {
+      store.recordLoginFailure(ip);
+      store.logAccess('share_auth_failed', ip, user, 'Invalid portal login');
+      res.status(401).send(renderShareLogin('Invalid username or password.', safeNext, 401));
+      return;
+    }
+    store.resetRateLimit(ip);
+    const sess = store.createSession(user, ip);
+    store.logAccess('share_login', ip, user, `Portal login (${shareCheck.role})`);
+    res.cookie('ns_share_token', sess.token, { httpOnly: true, sameSite: 'lax' });
+    res.redirect(303, safeNext);
+  });
+
+  app.get('/share/logout', (req, res) => {
+    const token = parseCookie(req, 'ns_share_token');
+    if (token) store.deleteSession(token);
+    res.clearCookie('ns_share_token');
+    res.redirect(303, '/share/login');
+  });
+
   app.get('/share', (req, res) => {
     if (!protocols.isHttpEnabled()) {
       res.status(503).send('HTTP File Sharing Server is currently stopped.');
       return;
     }
     const cfg = store.getConfig();
+    let activeUser = 'visitor';
     if (cfg.servers.http.requireAuth) {
-      const user = checkBasicAuth(req, res);
+      const user = authenticateShare(req, res);
       if (!user) return;
+      activeUser = user;
     }
     const rel = String(req.query.path || '');
     const q = String(req.query.q || '');
@@ -864,17 +997,20 @@ async function startServer() {
         )
         .join('');
 
+      const logoutBtn = cfg.servers.http.requireAuth ? `<a class="btn-link" href="/share/logout">Sign Out</a>` : '';
+
       res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>NetShare Pro — Shared Media & Files</title>
 <style>body{font-family:system-ui,sans-serif;background:#090d16;color:#f1f5f9;margin:0;padding:20px}
-.wrap{max-width:960px;margin:0 auto}.bar{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+.wrap{max-width:960px;margin:0 auto}.hdr{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.sub{font-size:13px;color:#94a3b8;margin-top:4px}.bar{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.tab{padding:7px 12px;border-radius:8px;background:#111827;border:1px solid #1e293b;color:#94a3b8;font-size:13px}.tab.active{background:#4f46e5;border-color:#4f46e5;color:#fff}
 input,button{padding:9px 12px;border-radius:8px;border:1px solid #334155;background:#111827;color:#f1f5f9}
 button{background:#4f46e5;border-color:#4f46e5;cursor:pointer;font-weight:600}
 table{width:100%;border-collapse:collapse;background:#111827;border:1px solid #1e293b}
 th,td{padding:11px 14px;border-bottom:1px solid #1e293b;text-align:left;font-size:14px}
 a{color:#818cf8;text-decoration:none}.btn-dl{padding:5px 10px;background:#4f46e5;color:#fff;border-radius:6px;font-size:12px}.btn-link{padding:5px 10px;background:#1e293b;color:#e2e8f0;border-radius:6px;font-size:12px}</style></head><body><div class="wrap">
-<h1>NetShare Pro · Shared Media & Files</h1>
+<div class="hdr"><div><h1>NetShare Pro · Shared Media & Files</h1><div class="sub">Signed in as <strong>${escapeHtml(activeUser)}</strong></div></div>${logoutBtn}</div>
 <div class="tabs">${tabs}</div>
 <div class="bar"><form method="get" action="/share" style="display:flex;gap:8px"><input type="hidden" name="path" value="${escapeHtml(rel)}"><input type="hidden" name="media" value="${escapeHtml(media)}">
 <input type="search" name="q" value="${escapeHtml(q)}" placeholder="Search photos, videos, files..."><button type="submit">Search</button></form></div>
@@ -891,7 +1027,7 @@ a{color:#818cf8;text-decoration:none}.btn-dl{padding:5px 10px;background:#4f46e5
       return;
     }
     if (store.getConfig().servers.http.requireAuth) {
-      const user = checkBasicAuth(req, res);
+      const user = authenticateShare(req, res);
       if (!user) return;
     }
     try {
@@ -912,7 +1048,7 @@ a{color:#818cf8;text-decoration:none}.btn-dl{padding:5px 10px;background:#4f46e5
       return;
     }
     if (store.getConfig().servers.http.requireAuth) {
-      const user = checkBasicAuth(req, res);
+      const user = authenticateShare(req, res);
       if (!user) return;
     }
     try {
