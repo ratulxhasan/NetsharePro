@@ -1,17 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ChevronRight,
   Download,
   Edit3,
+  File as FileIcon,
   Folder,
   FolderPlus,
-  File as FileIcon,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
-  ChevronRight,
 } from 'lucide-react';
-import { apiRequest, formatBytes } from '../api';
+import { apiDownload, apiRequest, formatBytes } from '../api';
 import { FileEntry } from '../types';
+import { ErrorBanner, Spinner, useToast } from './FeedbackUI';
 
 interface FileManagerViewProps {
   token: string;
@@ -20,6 +22,7 @@ interface FileManagerViewProps {
 }
 
 export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManagerViewProps) {
+  const { notify } = useToast();
   const [currentPath, setCurrentPath] = useState('');
   const [search, setSearch] = useState('');
   const [items, setItems] = useState<FileEntry[]>([]);
@@ -28,8 +31,11 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
   const [error, setError] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [showNewFolder, setShowNewFolder] = useState(false);
+  const [creatingFolder, setCreatingFolder] = useState(false);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [busyPath, setBusyPath] = useState<string | null>(null);
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const loadFiles = useCallback(async () => {
@@ -44,11 +50,13 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
       setItems(data.items);
       setSharedDir(data.sharedDir);
     } catch (err: unknown) {
-      setError((err as Error).message);
+      const msg = (err as Error).message || 'Failed to read shared directory.';
+      setError(msg);
+      notify(msg, 'error');
     } finally {
       setLoading(false);
     }
-  }, [currentPath, search, token]);
+  }, [currentPath, search, token, notify]);
 
   useEffect(() => {
     loadFiles();
@@ -63,10 +71,17 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
       const fd = new FormData();
       fd.append('path', currentPath);
       fd.append('file', file);
-      await apiRequest('/api/files/upload', token, { method: 'POST', body: fd });
+      await apiRequest('/api/files/upload', token, {
+        method: 'POST',
+        body: fd,
+        timeoutMs: 60000,
+      });
+      notify(`Uploaded "${file.name}"`, 'success');
       await loadFiles();
     } catch (err: unknown) {
-      setError((err as Error).message);
+      const msg = (err as Error).message || 'Upload failed.';
+      setError(msg);
+      notify(msg, 'error');
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -76,22 +91,31 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newFolderName.trim()) return;
+    setCreatingFolder(true);
     setError(null);
     try {
+      const name = newFolderName.trim();
       await apiRequest('/api/files/folder', token, {
         method: 'POST',
-        body: JSON.stringify({ path: currentPath, name: newFolderName.trim() }),
+        body: JSON.stringify({ path: currentPath, name }),
       });
       setNewFolderName('');
       setShowNewFolder(false);
+      notify(`Folder "${name}" created.`, 'success');
       await loadFiles();
     } catch (err: unknown) {
-      setError((err as Error).message);
+      const msg = (err as Error).message || 'Failed to create folder.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setCreatingFolder(false);
     }
   };
 
   const handleRename = async (relPath: string) => {
     if (!renameValue.trim()) return;
+    setBusyPath(relPath);
+    setError(null);
     try {
       await apiRequest('/api/files/rename', token, {
         method: 'POST',
@@ -99,38 +123,52 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
       });
       setRenamingPath(null);
       setRenameValue('');
+      notify('Item renamed.', 'success');
       await loadFiles();
     } catch (err: unknown) {
-      setError((err as Error).message);
+      const msg = (err as Error).message || 'Rename failed.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setBusyPath(null);
     }
   };
 
   const handleDelete = async (relPath: string) => {
+    setBusyPath(relPath);
+    setError(null);
     try {
       await apiRequest(`/api/files?path=${encodeURIComponent(relPath)}`, token, {
         method: 'DELETE',
       });
+      setConfirmDeletePath(null);
+      notify(`Deleted "${relPath}".`, 'success');
       await loadFiles();
     } catch (err: unknown) {
-      setError((err as Error).message);
+      const msg = (err as Error).message || 'Delete failed.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setBusyPath(null);
     }
   };
 
   const handleDownload = async (entry: FileEntry) => {
+    setBusyPath(entry.path);
+    setError(null);
     try {
-      const res = await fetch(`/api/files/download?path=${encodeURIComponent(entry.path)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error('Download failed');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = entry.name;
-      a.click();
-      URL.revokeObjectURL(url);
+      await apiDownload(
+        `/api/files/download?path=${encodeURIComponent(entry.path)}`,
+        token,
+        entry.name
+      );
+      notify(`Downloading "${entry.name}"`, 'success');
     } catch (err: unknown) {
-      setError((err as Error).message);
+      const msg = (err as Error).message || 'Download failed.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setBusyPath(null);
     }
   };
 
@@ -140,19 +178,37 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#111827] border border-slate-800/80 rounded-xl p-4">
         <div className="min-w-0">
-          <div className="text-xs text-slate-400">Confined Shared Root · Max Upload {maxUploadMb} MB</div>
-          <div className="text-sm font-mono text-slate-200 truncate mt-0.5">{sharedDir || 'data/NetShare'}</div>
+          <div className="text-xs text-slate-400">
+            Confined Shared Root · Max Upload {maxUploadMb} MB
+          </div>
+          <div className="text-sm font-mono text-slate-200 truncate mt-0.5">
+            {sharedDir || 'data/NetShare'}
+          </div>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <button
+            type="button"
+            onClick={loadFiles}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? 'Loading...' : 'Refresh'}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowNewFolder((v) => !v)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <FolderPlus className="w-4 h-4" /> New Folder
           </button>
           {allowUploads && (
-            <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap">
-              <Upload className="w-4 h-4" />
+            <label
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                uploading ? 'opacity-70 pointer-events-none' : ''
+              }`}
+            >
+              {uploading ? <Spinner className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
               <span>{uploading ? 'Uploading...' : 'Upload File'}</span>
               <input type="file" onChange={handleUpload} disabled={uploading} className="sr-only" />
             </label>
@@ -161,22 +217,29 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
       </div>
 
       {showNewFolder && (
-        <form onSubmit={handleCreateFolder} className="flex items-center gap-2 bg-[#111827] border border-slate-800/80 rounded-xl p-3">
+        <form
+          onSubmit={handleCreateFolder}
+          className="flex flex-wrap items-center gap-2 bg-[#111827] border border-slate-800/80 rounded-xl p-3"
+        >
           <input
             type="text"
             value={newFolderName}
+            disabled={creatingFolder}
             onChange={(e) => setNewFolderName(e.target.value)}
-            placeholder="Folder name..."
-            className="flex-1 px-3 py-2 text-sm bg-[#090D16] border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500"
+            placeholder="New folder name..."
+            className="flex-1 min-w-[180px] px-3 py-2 text-sm bg-[#090D16] border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500"
           />
           <button
             type="submit"
-            className="px-4 py-2 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg cursor-pointer whitespace-nowrap"
+            disabled={creatingFolder}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white rounded-lg cursor-pointer whitespace-nowrap"
           >
-            Create
+            {creatingFolder && <Spinner className="w-3.5 h-3.5" />}
+            {creatingFolder ? 'Creating...' : 'Create'}
           </button>
           <button
             type="button"
+            disabled={creatingFolder}
             onClick={() => setShowNewFolder(false)}
             className="px-3 py-2 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
           >
@@ -188,6 +251,7 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1 text-xs text-slate-400 flex-wrap">
           <button
+            type="button"
             onClick={() => setCurrentPath('')}
             className="hover:text-indigo-400 font-medium cursor-pointer"
           >
@@ -199,6 +263,7 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
               <React.Fragment key={target}>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-600" />
                 <button
+                  type="button"
                   onClick={() => setCurrentPath(target)}
                   className="hover:text-indigo-400 font-medium cursor-pointer"
                 >
@@ -222,9 +287,7 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
       </div>
 
       {error && (
-        <div role="alert" className="text-xs text-rose-400 bg-rose-950/40 border border-rose-800/50 rounded-lg px-3.5 py-2.5">
-          {error}
-        </div>
+        <ErrorBanner message={error} onRetry={loadFiles} onDismiss={() => setError(null)} />
       )}
 
       <div className="bg-[#111827] border border-slate-800/80 rounded-xl overflow-hidden">
@@ -240,99 +303,153 @@ export function FileManagerView({ token, allowUploads, maxUploadMb }: FileManage
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-sm">
               {loading ? (
-                <tr>
-                  <td colSpan={4} className="py-8 text-center text-xs text-slate-400">
-                    Loading directory contents...
-                  </td>
-                </tr>
+                Array.from({ length: 4 }).map((_, idx) => (
+                  <tr key={idx} className="animate-pulse">
+                    <td className="py-3 px-4">
+                      <div className="h-4 w-44 rounded bg-slate-800" />
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="h-3.5 w-14 rounded bg-slate-800 ml-auto" />
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="h-3.5 w-28 rounded bg-slate-800" />
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="h-3.5 w-20 rounded bg-slate-800 ml-auto" />
+                    </td>
+                  </tr>
+                ))
               ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="py-10 px-4 text-center text-xs text-slate-400 space-y-2">
                     <div>
-                      No files or folders found inside <span className="font-mono text-slate-300">{sharedDir || 'data/NetShare'}</span>.
+                      No files or folders found inside{' '}
+                      <span className="font-mono text-slate-300">{sharedDir || 'data/NetShare'}</span>.
                     </div>
                     <div className="text-slate-500">
-                      Upload a file above or create a folder here. On your Android phone via Termux, switch Shared Directory in Settings to <span className="font-mono">~/storage/shared</span> (or <span className="font-mono">DCIM</span>) and ensure Termux has All Files Access.
+                      Upload a file above or create a folder here. On Termux, configure Shared Directory in Settings.
                     </div>
                   </td>
                 </tr>
               ) : (
-                items.map((item) => (
-                  <tr key={item.path} className="hover:bg-slate-800/30 transition-colors">
-                    <td className="py-2.5 px-4">
-                      {renamingPath === item.path ? (
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            value={renameValue}
-                            onChange={(e) => setRenameValue(e.target.value)}
-                            className="px-2.5 py-1 text-xs bg-[#090D16] border border-indigo-500 rounded text-slate-100"
-                          />
+                items.map((item) => {
+                  const rowBusy = busyPath === item.path;
+                  return (
+                    <tr key={item.path} className="hover:bg-slate-800/30 transition-colors">
+                      <td className="py-2.5 px-4">
+                        {renamingPath === item.path ? (
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              disabled={rowBusy}
+                              value={renameValue}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                              className="px-2.5 py-1 text-xs bg-[#090D16] border border-indigo-500 rounded text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => handleRename(item.path)}
+                              className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:underline cursor-pointer disabled:opacity-50"
+                            >
+                              {rowBusy && <Spinner className="w-3 h-3" />}
+                              {rowBusy ? 'Saving...' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => setRenamingPath(null)}
+                              className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
                           <button
-                            onClick={() => handleRename(item.path)}
-                            className="text-xs text-indigo-400 hover:underline cursor-pointer"
+                            type="button"
+                            disabled={rowBusy}
+                            onClick={() => (item.isDir ? setCurrentPath(item.path) : handleDownload(item))}
+                            className="inline-flex items-center gap-2.5 text-slate-200 hover:text-indigo-400 font-medium text-left cursor-pointer disabled:opacity-60"
                           >
-                            Save
-                          </button>
-                          <button
-                            onClick={() => setRenamingPath(null)}
-                            className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => (item.isDir ? setCurrentPath(item.path) : handleDownload(item))}
-                          className="inline-flex items-center gap-2.5 text-slate-200 hover:text-indigo-400 font-medium text-left cursor-pointer"
-                        >
-                          {item.isDir ? (
-                            <Folder className="w-4 h-4 text-indigo-400 shrink-0" />
-                          ) : (
-                            <FileIcon className="w-4 h-4 text-slate-400 shrink-0" />
-                          )}
-                          <span className="truncate max-w-xs sm:max-w-md">{item.name}</span>
-                        </button>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-xs text-slate-300 tabular-nums">
-                      {item.isDir ? 'Folder' : formatBytes(item.size)}
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-slate-400 tabular-nums">
-                      {item.modified.slice(0, 19).replace('T', ' ')}
-                    </td>
-                    <td className="py-2.5 px-4 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        {!item.isDir && (
-                          <button
-                            onClick={() => handleDownload(item)}
-                            title="Download"
-                            className="p-1.5 text-slate-400 hover:text-indigo-400 rounded cursor-pointer"
-                          >
-                            <Download className="w-4 h-4" />
+                            {rowBusy ? (
+                              <Spinner className="w-4 h-4 text-indigo-400 shrink-0" />
+                            ) : item.isDir ? (
+                              <Folder className="w-4 h-4 text-indigo-400 shrink-0" />
+                            ) : (
+                              <FileIcon className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                            <span className="truncate max-w-xs sm:max-w-md">{item.name}</span>
                           </button>
                         )}
-                        <button
-                          onClick={() => {
-                            setRenamingPath(item.path);
-                            setRenameValue(item.name);
-                          }}
-                          title="Rename"
-                          className="p-1.5 text-slate-400 hover:text-slate-200 rounded cursor-pointer"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(item.path)}
-                          title="Delete"
-                          className="p-1.5 text-slate-400 hover:text-rose-400 rounded cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-xs text-slate-300 tabular-nums">
+                        {item.isDir ? 'Folder' : formatBytes(item.size)}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-xs text-slate-400 tabular-nums">
+                        {item.modified.slice(0, 19).replace('T', ' ')}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        {confirmDeletePath === item.path ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => handleDelete(item.path)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white rounded cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {rowBusy && <Spinner className="w-3 h-3" />}
+                              {rowBusy ? 'Deleting...' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => setConfirmDeletePath(null)}
+                              className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            {!item.isDir && (
+                              <button
+                                type="button"
+                                disabled={rowBusy}
+                                onClick={() => handleDownload(item)}
+                                title="Download"
+                                className="p-1.5 text-slate-400 hover:text-indigo-400 rounded cursor-pointer disabled:opacity-50"
+                              >
+                                <Download className="w-4 h-4" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => {
+                                setConfirmDeletePath(null);
+                                setRenamingPath(item.path);
+                                setRenameValue(item.name);
+                              }}
+                              title="Rename"
+                              className="p-1.5 text-slate-400 hover:text-slate-200 rounded cursor-pointer disabled:opacity-50"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => setConfirmDeletePath(item.path)}
+                              title="Delete"
+                              className="p-1.5 text-slate-400 hover:text-rose-400 rounded cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

@@ -3,8 +3,18 @@
 {% block content %}
 <main class="auth-shell">
   <section class="auth-card">
-    <h1>{{ app_name }}</h1>
-    <p class="subtitle">{{ tagline }}</p>
+    <div class="auth-brand">
+      <div class="auth-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </div>
+      <div>
+        <h1>{{ app_name }}</h1>
+        <p class="subtitle">{{ tagline }}</p>
+      </div>
+    </div>
+    <p class="auth-desc">
+      {{ 'First-run setup: create your administrator credentials to unlock the dashboard and servers.' if needs_setup else 'Sign in with your administrator credentials to manage file servers, users, and diagnostics.' }}
+    </p>
     <form id="authForm" data-setup="{{ '1' if needs_setup else '0' }}">
       <label>Username
         <input type="text" name="username" value="admin" required autocomplete="username">
@@ -12,9 +22,15 @@
       <label>Password
         <input type="password" name="password" required autocomplete="current-password" minlength="4">
       </label>
-      <p id="authError" class="error-msg" hidden></p>
-      <button type="submit">{{ 'Create Admin Account' if needs_setup else 'Sign In' }}</button>
+      <div id="authError" class="notice-banner error" hidden role="alert"></div>
+      <button id="authSubmitBtn" type="submit" class="full-width">
+        {{ 'Create Admin Account' if needs_setup else 'Sign In' }}
+      </button>
     </form>
+    <div class="auth-foot">
+      <span>Android Termux · Non-root</span>
+      <span class="mono">v{{ version | default('1.0.0') }}</span>
+    </div>
   </section>
 </main>
 {% endblock %}

@@ -7,43 +7,93 @@
     <div class="brand-wrap">
       <div>
         <div class="brand">{{ app_name }}</div>
-        <div class="brand-sub">v{{ version }} · Termux</div>
+        <div class="brand-sub">Control Console · v{{ version }}</div>
       </div>
-      <button id="closeNavBtn" class="icon-btn mobile-only" aria-label="Close Menu">✕</button>
+      <button id="closeNavBtn" type="button" class="icon-btn mobile-only" aria-label="Close Menu">✕</button>
     </div>
     <nav class="nav">
-      <button class="nav-btn active" data-section="overview">Overview</button>
-      <button class="nav-btn" data-section="files">File Manager</button>
-      <button class="nav-btn" data-section="ftp">FTP Server</button>
-      <button class="nav-btn" data-section="sftp">SFTP Server</button>
-      <button class="nav-btn" data-section="http">HTTP Server</button>
-      <button class="nav-btn" data-section="webdav">WebDAV Server</button>
-      <button class="nav-btn" data-section="tunnel">Public Access</button>
-      <button class="nav-btn" data-section="network">Network Monitor</button>
-      <button class="nav-btn" data-section="analyzer">Network Analyzer</button>
-      <button class="nav-btn" data-section="bandwidth">Bandwidth Monitor</button>
-      <button class="nav-btn" data-section="history">Transfer History</button>
-      <button class="nav-btn" data-section="settings">Settings</button>
+      <div class="nav-group-label">Workspace</div>
+      <button type="button" class="nav-btn active" data-section="overview">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+        <span>Overview</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="files">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span>File Manager</span>
+      </button>
+
+      <div class="nav-group-label">Protocols &amp; Access</div>
+      <button type="button" class="nav-btn" data-section="http">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+        <span>HTTP Server</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="ftp">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+        <span>FTP Server</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="sftp">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>SFTP Server</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="webdav">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg>
+        <span>WebDAV Server</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="tunnel">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <span>Public Access</span>
+      </button>
+
+      <div class="nav-group-label">Diagnostics &amp; Logs</div>
+      <button type="button" class="nav-btn" data-section="network">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
+        <span>Network Monitor</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="analyzer">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>Network Analyzer</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="bandwidth">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+        <span>Bandwidth Monitor</span>
+      </button>
+      <button type="button" class="nav-btn" data-section="history">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+        <span>Transfer History</span>
+      </button>
+
+      <div class="nav-group-label">System</div>
+      <button type="button" class="nav-btn" data-section="settings">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Settings</span>
+      </button>
     </nav>
     <div class="sidebar-footer">
-      <button id="logoutBtn" class="btn-secondary full-width">Sign Out</button>
+      <button id="logoutBtn" type="button" class="btn-secondary full-width">Sign Out</button>
     </div>
   </aside>
 
-  <main class="content">
+  <main class="content-wrap">
     <header class="topbar">
       <div class="topbar-left">
-        <button id="openNavBtn" class="icon-btn mobile-only" aria-label="Open Menu">☰</button>
-        <h2 id="sectionTitle">Overview</h2>
+        <button id="openNavBtn" type="button" class="icon-btn mobile-only" aria-label="Open Menu">☰</button>
+        <div class="breadcrumb">
+          <span class="crumb-root">NetShare Pro</span>
+          <span class="crumb-sep">/</span>
+          <h2 id="sectionTitle">Overview</h2>
+          <span id="syncStatus" class="sync-status mono"></span>
+        </div>
       </div>
       <div class="actions">
-        <button id="startAllBtn" class="btn-primary">Start All</button>
-        <button id="stopAllBtn" class="btn-secondary">Stop All</button>
-        <button id="refreshBtn" class="btn-secondary">Refresh</button>
+        <button id="refreshBtn" type="button" class="btn-secondary">Refresh</button>
+        <button id="startAllBtn" type="button" class="btn-primary">Start All</button>
+        <button id="stopAllBtn" type="button" class="btn-secondary">Stop All</button>
       </div>
     </header>
-    <div id="noticeBanner" class="notice-banner" hidden></div>
-    <section id="panelContainer" class="panel-root"></section>
+    <div class="content">
+      <div id="noticeBanner" class="notice-banner" hidden></div>
+      <section id="panelContainer" class="panel-root"></section>
+    </div>
   </main>
 </div>
 {% endblock %}

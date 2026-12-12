@@ -7,7 +7,9 @@
   <link rel="stylesheet" href="/static/css/dashboard.css">
 </head>
 <body>
+  <div id="topProgress" class="top-progress" hidden aria-hidden="true"></div>
   {% block content %}{% endblock %}
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
   <script src="/static/js/dashboard.js"></script>
 </body>
 </html>

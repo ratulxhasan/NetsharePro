@@ -1,17 +1,19 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../api';
+import { ErrorBanner, Spinner } from './FeedbackUI';
 
 interface AuthScreenProps {
   needsSetup: boolean;
+  initialError?: string | null;
   onAuthenticated: (token: string, username: string) => void;
 }
 
-export function AuthScreen({ needsSetup, onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ needsSetup, initialError, onAuthenticated }: AuthScreenProps) {
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError || null);
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -38,14 +40,16 @@ export function AuthScreen({ needsSetup, onAuthenticated }: AuthScreenProps) {
 
   return (
     <div className="min-h-screen bg-[#090D16] text-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#111827] border border-slate-800/80 rounded-xl p-8">
+      <div className="w-full max-w-md bg-[#111827] border border-slate-800/80 rounded-xl p-7 sm:p-8 shadow-2xl">
         <div className="flex items-center gap-3 mb-2">
-          <div className="w-10 h-10 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
+          <div className="w-10 h-10 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
             {needsSetup ? <ShieldCheck className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
           </div>
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-slate-50">NetShare Pro</h1>
-            <p className="text-xs text-slate-400">Your Phone, Your Personal File Server.</p>
+            <h1 className="font-display text-xl font-semibold tracking-tight text-slate-50">
+              NetShare Pro
+            </h1>
+            <p className="text-xs text-slate-400">Your Phone, PC & VPS File Server</p>
           </div>
         </div>
 
@@ -64,10 +68,11 @@ export function AuthScreen({ needsSetup, onAuthenticated }: AuthScreenProps) {
               id="auth-user"
               type="text"
               required
+              disabled={loading}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               autoComplete="username"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090D16] border border-slate-700/80 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090D16] border border-slate-700/80 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500 disabled:opacity-60"
             />
           </div>
 
@@ -80,10 +85,11 @@ export function AuthScreen({ needsSetup, onAuthenticated }: AuthScreenProps) {
               type="password"
               required
               minLength={4}
+              disabled={loading}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete={needsSetup ? 'new-password' : 'current-password'}
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090D16] border border-slate-700/80 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090D16] border border-slate-700/80 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500 disabled:opacity-60"
             />
           </div>
 
@@ -97,31 +103,35 @@ export function AuthScreen({ needsSetup, onAuthenticated }: AuthScreenProps) {
                 type="password"
                 required
                 minLength={4}
+                disabled={loading}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 autoComplete="new-password"
-                className="w-full px-3.5 py-2.5 text-sm bg-[#090D16] border border-slate-700/80 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500"
+                className="w-full px-3.5 py-2.5 text-sm bg-[#090D16] border border-slate-700/80 rounded-lg text-slate-100 focus:outline-none focus:border-indigo-500 disabled:opacity-60"
               />
             </div>
           )}
 
-          {error && (
-            <div role="alert" className="text-xs text-rose-400 bg-rose-950/40 border border-rose-800/50 rounded-lg px-3 py-2.5">
-              {error}
-            </div>
-          )}
+          {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
-            {loading ? 'Verifying...' : needsSetup ? 'Create Admin Account' : 'Sign In'}
+            {loading && <Spinner className="w-4 h-4" />}
+            {loading
+              ? needsSetup
+                ? 'Creating Account...'
+                : 'Signing In...'
+              : needsSetup
+              ? 'Create Admin Account'
+              : 'Sign In'}
           </button>
         </form>
 
         <div className="mt-6 pt-4 border-t border-slate-800/80 text-xs text-slate-500 flex items-center justify-between">
-          <span>Android 16 ARM64 · Termux Non-root</span>
+          <span>Android 16 ARM64 · Non-root</span>
           <span className="font-mono">v1.0.0</span>
         </div>
       </div>

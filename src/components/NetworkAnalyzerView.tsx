@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Activity, FileCode2, Globe, Lock, Network, Upload } from 'lucide-react';
-import { apiRequest, formatBytes } from '../api';
+import { Activity, Download, FileCode2, Globe, Lock, Network, Upload } from 'lucide-react';
+import { apiDownload, apiRequest, formatBytes } from '../api';
+import { ErrorBanner, Spinner, useToast } from './FeedbackUI';
 
 type ToolTab = 'dns' | 'ping' | 'headers' | 'ssl' | 'tcp' | 'pcap';
 
@@ -9,11 +10,13 @@ interface NetworkAnalyzerViewProps {
 }
 
 export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
+  const { notify } = useToast();
   const [tab, setTab] = useState<ToolTab>('dns');
   const [target, setTarget] = useState('example.com');
   const [port, setPort] = useState('443');
   const [url, setUrl] = useState('https://example.com');
   const [loading, setLoading] = useState(false);
+  const [downloadingSample, setDownloadingSample] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
 
@@ -51,8 +54,11 @@ export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
         });
       }
       setResult(data);
+      notify(`${tab.toUpperCase()} diagnostic completed.`, 'success');
     } catch (err: unknown) {
-      setError((err as Error).message);
+      const msg = (err as Error).message || 'Diagnostic failed.';
+      setError(msg);
+      notify(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -70,10 +76,14 @@ export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
       const data = await apiRequest<Record<string, unknown>>('/api/analyzer/pcap', token, {
         method: 'POST',
         body: fd,
+        timeoutMs: 30000,
       });
       setResult(data);
+      notify(`Parsed "${file.name}"`, 'success');
     } catch (err: unknown) {
-      setError((err as Error).message);
+      const msg = (err as Error).message || 'Failed to parse .pcap capture.';
+      setError(msg);
+      notify(msg, 'error');
     } finally {
       setLoading(false);
       e.target.value = '';
@@ -81,16 +91,18 @@ export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
   };
 
   const downloadSamplePcap = async () => {
-    const res = await fetch('/api/analyzer/sample-pcap', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const blob = await res.blob();
-    const dlUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = dlUrl;
-    a.download = 'netshare-sample.pcap';
-    a.click();
-    URL.revokeObjectURL(dlUrl);
+    setDownloadingSample(true);
+    setError(null);
+    try {
+      await apiDownload('/api/analyzer/sample-pcap', token, 'netshare-sample.pcap');
+      notify('Sample .pcap downloaded.', 'success');
+    } catch (err: unknown) {
+      const msg = (err as Error).message || 'Failed to download sample .pcap.';
+      setError(msg);
+      notify(msg, 'error');
+    } finally {
+      setDownloadingSample(false);
+    }
   };
 
   const tabs: Array<{ id: ToolTab; label: string; icon: React.ReactNode }> = [
@@ -108,6 +120,7 @@ export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
         {tabs.map((item) => (
           <button
             key={item.id}
+            type="button"
             onClick={() => {
               setTab(item.id);
               setResult(null);
@@ -134,32 +147,48 @@ export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
                 Non-root Android Termux mode: inspect authorized libpcap (.pcap) packet captures without requiring root raw sockets.
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <button
+                type="button"
                 onClick={downloadSamplePcap}
-                className="px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                disabled={downloadingSample || loading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
               >
-                Download Sample .pcap
+                {downloadingSample ? (
+                  <Spinner className="w-3.5 h-3.5" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                {downloadingSample ? 'Downloading...' : 'Download Sample .pcap'}
               </button>
-              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg cursor-pointer whitespace-nowrap">
-                <Upload className="w-3.5 h-3.5" /> Upload .pcap
+              <label
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg cursor-pointer whitespace-nowrap ${
+                  loading ? 'opacity-60 pointer-events-none' : ''
+                }`}
+              >
+                {loading ? <Spinner className="w-3.5 h-3.5" /> : <Upload className="w-3.5 h-3.5" />}
+                {loading ? 'Analyzing...' : 'Upload .pcap'}
                 <input type="file" accept=".pcap,.cap" onChange={handlePcapUpload} className="sr-only" />
               </label>
             </div>
           </div>
         </div>
       ) : (
-        <form onSubmit={runTool} className="bg-[#111827] border border-slate-800/80 rounded-xl p-5 flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+        <form
+          onSubmit={runTool}
+          className="bg-[#111827] border border-slate-800/80 rounded-xl p-5 flex flex-col sm:flex-row items-stretch sm:items-end gap-3"
+        >
           {tab === 'headers' ? (
             <div className="flex-1">
               <label className="block text-xs text-slate-400 mb-1.5">Target URL (http/https)</label>
               <input
                 type="url"
                 required
+                disabled={loading}
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://example.com"
-                className="w-full px-3.5 py-2 text-sm bg-[#090D16] border border-slate-700 rounded-lg text-slate-100 font-mono"
+                className="w-full px-3.5 py-2 text-sm bg-[#090D16] border border-slate-700 rounded-lg text-slate-100 font-mono disabled:opacity-60"
               />
             </div>
           ) : (
@@ -170,10 +199,11 @@ export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
               <input
                 type="text"
                 required
+                disabled={loading}
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
                 placeholder="example.com"
-                className="w-full px-3.5 py-2 text-sm bg-[#090D16] border border-slate-700 rounded-lg text-slate-100 font-mono"
+                className="w-full px-3.5 py-2 text-sm bg-[#090D16] border border-slate-700 rounded-lg text-slate-100 font-mono disabled:opacity-60"
               />
             </div>
           )}
@@ -185,9 +215,10 @@ export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
                 type="number"
                 min={1}
                 max={65535}
+                disabled={loading}
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
-                className="w-full px-3.5 py-2 text-sm bg-[#090D16] border border-slate-700 rounded-lg text-slate-100 font-mono tabular-nums"
+                className="w-full px-3.5 py-2 text-sm bg-[#090D16] border border-slate-700 rounded-lg text-slate-100 font-mono tabular-nums disabled:opacity-60"
               />
             </div>
           )}
@@ -195,20 +226,24 @@ export function NetworkAnalyzerView({ token }: NetworkAnalyzerViewProps) {
           <button
             type="submit"
             disabled={loading}
-            className="px-5 py-2 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 px-5 py-2 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white rounded-lg cursor-pointer whitespace-nowrap"
           >
+            {loading && <Spinner className="w-3.5 h-3.5" />}
             {loading ? 'Running...' : 'Run Diagnostic'}
           </button>
         </form>
       )}
 
-      {error && (
-        <div role="alert" className="text-xs text-rose-400 bg-rose-950/40 border border-rose-800/50 rounded-lg px-4 py-3">
-          {error}
+      {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
+
+      {loading && (
+        <div className="bg-[#111827] border border-slate-800/80 rounded-xl p-6 flex items-center gap-3 text-xs text-slate-300">
+          <Spinner className="w-4 h-4 text-indigo-400" />
+          <span>Running {tab.toUpperCase()} check... please wait.</span>
         </div>
       )}
 
-      {result && (
+      {result && !loading && (
         <div className="bg-[#111827] border border-slate-800/80 rounded-xl p-5 space-y-4">
           {tab === 'pcap' && Array.isArray(result.samplePackets) ? (
             <>

@@ -2,6 +2,7 @@ let currentSection = "overview";
 let currentFilePath = "";
 let currentFileSearch = "";
 let lastOverview = null;
+let inFlightCount = 0;
 
 document.addEventListener("DOMContentLoaded", () => {
   const authForm = document.getElementById("authForm");
@@ -9,16 +10,25 @@ document.addEventListener("DOMContentLoaded", () => {
     authForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const errEl = document.getElementById("authError");
-      errEl.hidden = true;
-      const endpoint = authForm.dataset.setup === "1" ? "/api/auth/setup" : "/api/auth/login";
-      const res = await fetch(endpoint, { method: "POST", body: new FormData(authForm) });
-      const data = await res.json();
-      if (!res.ok) {
-        errEl.textContent = data.detail || "Authentication failed";
-        errEl.hidden = false;
-        return;
+      const submitBtn = document.getElementById("authSubmitBtn");
+      if (errEl) errEl.hidden = true;
+      const isSetup = authForm.dataset.setup === "1";
+      const endpoint = isSetup ? "/api/auth/setup" : "/api/auth/login";
+      setBtnBusy(submitBtn, true, isSetup ? "Creating Account..." : "Signing In...");
+      try {
+        const res = await fetchWithTimeout(endpoint, { method: "POST", body: new FormData(authForm) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || `Authentication failed (${res.status})`);
+        }
+        window.location.reload();
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message || "Unable to sign in.";
+          errEl.hidden = false;
+        }
+        setBtnBusy(submitBtn, false);
       }
-      window.location.reload();
     });
     return;
   }
@@ -45,18 +55,39 @@ document.addEventListener("DOMContentLoaded", () => {
       btn.classList.add("active");
       currentSection = btn.dataset.section || "overview";
       const titleEl = document.getElementById("sectionTitle");
-      if (titleEl) titleEl.textContent = btn.textContent || "Overview";
+      const labelSpan = btn.querySelector("span");
+      if (titleEl) titleEl.textContent = (labelSpan ? labelSpan.textContent : btn.textContent) || "Overview";
       closeSidebar();
       renderCurrentSection();
     });
   });
 
-  document.getElementById("refreshBtn")?.addEventListener("click", renderCurrentSection);
-  document.getElementById("startAllBtn")?.addEventListener("click", () => toggleServer("all", "start"));
-  document.getElementById("stopAllBtn")?.addEventListener("click", () => toggleServer("all", "stop"));
-  document.getElementById("logoutBtn")?.addEventListener("click", async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
-    window.location.reload();
+  document.getElementById("refreshBtn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    setBtnBusy(btn, true, "Syncing...");
+    try {
+      await renderCurrentSection({ showToastOnError: true });
+    } finally {
+      setBtnBusy(btn, false);
+    }
+  });
+
+  document.getElementById("startAllBtn")?.addEventListener("click", (e) =>
+    toggleServer("all", "start", e.currentTarget)
+  );
+  document.getElementById("stopAllBtn")?.addEventListener("click", (e) =>
+    toggleServer("all", "stop", e.currentTarget)
+  );
+  document.getElementById("logoutBtn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    setBtnBusy(btn, true, "Signing out...");
+    try {
+      await fetchWithTimeout("/api/auth/logout", { method: "POST" });
+      window.location.reload();
+    } catch (err) {
+      setBtnBusy(btn, false);
+      showToast(err.message || "Logout failed.", "error");
+    }
   });
 
   renderCurrentSection();
@@ -82,35 +113,125 @@ function fmtBytes(bytes) {
   return `${idx > 0 ? val.toFixed(1) : Math.round(val)} ${units[idx]}`;
 }
 
-function showNotice(msg, kind = "success") {
+function setLoadingDelta(delta) {
+  inFlightCount = Math.max(0, inFlightCount + delta);
+  const bar = document.getElementById("topProgress");
+  const syncEl = document.getElementById("syncStatus");
+  if (bar) bar.hidden = inFlightCount === 0;
+  if (syncEl) {
+    if (inFlightCount > 0) {
+      syncEl.textContent = "Loading...";
+    } else {
+      const now = new Date();
+      syncEl.textContent = `Synced ${now.toTimeString().slice(0, 8)}`;
+    }
+  }
+}
+
+function setBtnBusy(btn, busy, busyLabel = "Working...") {
+  if (!btn) return;
+  if (busy) {
+    if (!btn.dataset.origHtml) {
+      btn.dataset.origHtml = btn.innerHTML;
+    }
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${esc(busyLabel)}</span>`;
+  } else {
+    btn.disabled = false;
+    if (btn.dataset.origHtml) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  }
+}
+
+function showToast(msg, kind = "info") {
+  const stack = document.getElementById("toastStack");
+  if (!stack || !msg) return;
+  const item = document.createElement("div");
+  item.className = `toast-item ${kind}`;
+  item.setAttribute("role", kind === "error" ? "alert" : "status");
+  item.innerHTML = `<span>${esc(msg)}</span><button type="button" class="toast-close" aria-label="Dismiss">✕</button>`;
+  item.querySelector(".toast-close")?.addEventListener("click", () => item.remove());
+  stack.appendChild(item);
+  while (stack.children.length > 4) {
+    stack.firstElementChild?.remove();
+  }
+  setTimeout(() => item.remove(), kind === "error" ? 7000 : 4200);
+}
+
+function showNotice(msg, kind = "success", retryFn = null) {
   const el = document.getElementById("noticeBanner");
   if (!el) return;
   if (!msg) {
     el.hidden = true;
+    el.innerHTML = "";
     return;
   }
-  el.textContent = msg;
   el.className = `notice-banner ${kind}`;
+  el.innerHTML = `<span>${esc(msg)}</span>`;
+  if (retryFn) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-secondary btn-sm";
+    btn.textContent = "Retry";
+    btn.addEventListener("click", () => retryFn());
+    el.appendChild(btn);
+  }
   el.hidden = false;
 }
 
-async function apiJson(url, options = {}) {
-  const res = await fetch(url, options);
+function renderSkeleton(container) {
+  container.innerHTML = `
+    <div class="skeleton-grid" aria-busy="true">
+      <div class="skeleton-card"><div class="skeleton-line" style="width:55%"></div><div class="skeleton-line" style="width:35%"></div></div>
+      <div class="skeleton-card"><div class="skeleton-line" style="width:60%"></div><div class="skeleton-line" style="width:40%"></div></div>
+      <div class="skeleton-card"><div class="skeleton-line" style="width:50%"></div><div class="skeleton-line" style="width:35%"></div></div>
+      <div class="skeleton-card"><div class="skeleton-line" style="width:65%"></div><div class="skeleton-line" style="width:45%"></div></div>
+    </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <div class="skeleton-line" style="width:30%"></div>
+      <div class="skeleton-line" style="width:85%"></div>
+      <div class="skeleton-line" style="width:72%"></div>
+    </div>
+  `;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  setLoadingDelta(1);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error("Request timed out. Server may be busy.");
+    }
+    throw new Error(err.message || "Network error: unable to reach dashboard server.");
+  } finally {
+    clearTimeout(timer);
+    setLoadingDelta(-1);
+  }
+}
+
+async function apiJson(url, options = {}, timeoutMs = 15000) {
+  const res = await fetchWithTimeout(url, options, timeoutMs);
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     window.location.reload();
     return null;
   }
   if (!res.ok) {
-    throw new Error(data.detail || `Request failed (${res.status})`);
+    throw new Error(data.detail || data.error || `Request failed (${res.status})`);
   }
   return data;
 }
 
-async function renderCurrentSection() {
+async function renderCurrentSection(opts = {}) {
   showNotice("");
   const container = document.getElementById("panelContainer");
   if (!container) return;
+  renderSkeleton(container);
   try {
     lastOverview = await apiJson("/api/overview");
     if (!lastOverview) return;
@@ -123,68 +244,109 @@ async function renderCurrentSection() {
     if (currentSection === "analyzer") return renderNetworkAnalyzer(container);
     if (currentSection === "bandwidth") return renderBandwidth(container, lastOverview.bandwidth);
     if (currentSection === "history") return await renderHistory(container);
-    if (currentSection === "settings") return renderSettings(container, lastOverview.config);
+    if (currentSection === "settings") return await renderSettings(container, lastOverview.config);
   } catch (err) {
-    showNotice(err.message, "error");
+    const msg = err.message || "Failed to load panel.";
+    showNotice(msg, "error", () => renderCurrentSection());
+    showToast(msg, "error");
+    container.innerHTML = `
+      <div class="card row-between">
+        <div>
+          <h3>Unable to Load View</h3>
+          <p class="error-msg">${esc(msg)}</p>
+        </div>
+        <button type="button" class="btn-secondary" onclick="renderCurrentSection()">Retry</button>
+      </div>
+    `;
   }
 }
 
 function renderOverview(container, data) {
+  const runningCount = Object.values(data.servers || {}).filter((s) => Boolean(s.running)).length;
+  const bw = data.bandwidth || {};
+  const net = data.network || {};
+
   const srvCards = Object.entries(data.servers)
     .map(([name, info]) => {
       const running = Boolean(info.running);
       const action = running ? "stop" : "start";
-      const btnCls = running ? "btn-danger btn-sm" : "btn-sm";
+      const btnCls = running ? "btn-secondary btn-sm" : "btn-sm";
       return `<div class="card">
         <div class="row-between">
           <h3>${esc(name.toUpperCase())}</h3>
           <span class="${running ? "status-ok" : "status-off"}">${running ? "Running" : "Stopped"}</span>
         </div>
-        <p class="muted mono">Port: ${esc(info.port || "HTTPS")} · Uptime: ${esc(info.uptime_sec || 0)}s</p>
-        ${info.public_url ? `<p class="muted mono">${esc(info.public_url)}</p>` : ""}
-        <button class="${btnCls}" onclick="toggleServer('${esc(name)}','${action}')">${action === "start" ? "Start" : "Stop"}</button>
+        <div class="muted mono">Port ${esc(info.port || "HTTPS")} · Uptime ${esc(info.uptime_sec || 0)}s</div>
+        ${info.public_url ? `<div class="muted mono" style="margin-top:6px;word-break:break-all">${esc(info.public_url)}</div>` : ""}
+        <div class="card-foot">
+          <button type="button" class="btn-ghost btn-sm" onclick="jumpSection('${esc(name)}')">Configure</button>
+          <button type="button" class="${btnCls}" onclick="toggleServer('${esc(name)}','${action}', this)">${action === "start" ? "Start" : "Stop"}</button>
+        </div>
       </div>`;
     })
     .join("");
 
-  const bw = data.bandwidth;
-  const net = data.network;
   const lanList = (net.lan_addresses || [])
     .map((l) => `${esc(l.label)} (${esc(l.interface)}): ${esc(l.ip)}`)
     .join(" · ");
 
   container.innerHTML = `
+    <div class="panel-grid">
+      <div class="card"><div class="muted">Active Services</div><div class="kpi-val mono">${runningCount} / ${Object.keys(data.servers || {}).length}</div></div>
+      <div class="card"><div class="muted">Live Upload</div><div class="kpi-val mono">${fmtBytes(bw.upload_bps)}/s</div></div>
+      <div class="card"><div class="muted">Live Download</div><div class="kpi-val mono">${fmtBytes(bw.download_bps)}/s</div></div>
+      <div class="card"><div class="muted">Primary LAN IP</div><div class="kpi-val mono" style="color:#a5b4fc">${esc(net.local_ip)}</div></div>
+    </div>
     <div class="panel-grid">${srvCards}</div>
     <div class="panel-grid">
       <div class="card">
-        <h3>Network & Hotspot</h3>
-        <p class="mono">Primary IP: ${esc(net.local_ip)}</p>
-        <p class="muted">${lanList || "Gateway: " + esc(net.gateway)}</p>
+        <h3>Network &amp; Hotspot</h3>
+        <p class="mono" style="margin:4px 0">Primary IP: ${esc(net.local_ip)}</p>
+        <p class="muted" style="margin:0">${lanList || "Gateway: " + esc(net.gateway)}</p>
       </div>
       <div class="card">
         <h3>Bandwidth Totals</h3>
-        <p class="mono">Up: ${fmtBytes(bw.upload_bps)}/s · Down: ${fmtBytes(bw.download_bps)}/s</p>
-        <p class="muted mono">Total Up: ${fmtBytes(bw.total_uploaded)} · Down: ${fmtBytes(bw.total_downloaded)}</p>
+        <p class="mono" style="margin:4px 0">Total Up: ${fmtBytes(bw.total_uploaded)} · Down: ${fmtBytes(bw.total_downloaded)}</p>
+        <p class="muted mono" style="margin:0">Session Up: ${fmtBytes(bw.session_uploaded)} · Down: ${fmtBytes(bw.session_downloaded)}</p>
       </div>
     </div>
     <div class="card">
-      <h3>Recent Server Logs</h3>
+      <div class="row-between" style="margin-bottom:10px">
+        <h3 style="margin:0">Recent Server Logs</h3>
+        <button type="button" class="btn-secondary btn-sm" onclick="jumpSection('history')">Transfer History</button>
+      </div>
       <pre class="mono">${esc((data.logs || []).join("\n") || "No logs yet.")}</pre>
     </div>
   `;
 }
 
-async function toggleServer(name, action) {
+function jumpSection(sec) {
+  const btn = document.querySelector(`.nav-btn[data-section="${sec}"]`);
+  if (btn) {
+    btn.click();
+  } else {
+    currentSection = sec;
+    renderCurrentSection();
+  }
+}
+
+async function toggleServer(name, action, btnEl = null) {
+  const label = action === "start" ? "Starting..." : action === "stop" ? "Stopping..." : "Restarting...";
+  setBtnBusy(btnEl, true, label);
   try {
     const res = await apiJson(`/api/servers/${name}/${action}`, { method: "POST" });
-    if (res && res.public_url) {
-      showNotice(`Tunnel active: ${res.public_url}`, "success");
-    } else {
-      showNotice(`${name.toUpperCase()} ${action} completed.`, "success");
-    }
+    const msg = res && res.public_url
+      ? `Tunnel active: ${res.public_url}`
+      : `${name.toUpperCase()} ${action} completed.`;
+    showNotice(msg, "success");
+    showToast(msg, "success");
     await renderCurrentSection();
   } catch (err) {
-    showNotice(err.message, "error");
+    const msg = err.message || `Failed to ${action} ${name}.`;
+    showNotice(msg, "error");
+    showToast(msg, "error");
+  } finally {
+    setBtnBusy(btnEl, false);
   }
 }
 
@@ -195,15 +357,15 @@ async function renderFileManager(container) {
   const rows = items
     .map((item) => {
       const target = encodeURIComponent(item.path);
-      return `<tr>
-        <td>${item.is_dir ? "📁" : "📄"} <a href="#" style="color:#818cf8;text-decoration:none" onclick="openFileItem('${esc(item.path)}', ${item.is_dir}); return false;">${esc(item.name)}</a></td>
+      return `<tr data-file-row="${esc(item.path)}">
+        <td>${item.is_dir ? "📁" : "📄"} <a href="#" style="color:#a5b4fc;text-decoration:none;font-weight:500" onclick="openFileItem('${esc(item.path)}', ${item.is_dir}); return false;">${esc(item.name)}</a></td>
         <td class="mono">${item.is_dir ? "Folder" : fmtBytes(item.size)}</td>
         <td class="mono muted">${esc((item.modified || "").slice(0, 19).replace("T", " "))}</td>
         <td>
           <div class="row-gap">
-            ${!item.is_dir ? `<a href="/api/files/download?path=${target}" style="color:#a5b4fc;text-decoration:none;font-size:0.78rem">Download</a>` : ""}
-            <button class="btn-secondary btn-sm" onclick="promptRename('${esc(item.path)}','${esc(item.name)}')">Rename</button>
-            <button class="btn-danger btn-sm" onclick="deleteFileItem('${esc(item.path)}')">Delete</button>
+            ${!item.is_dir ? `<a href="/api/files/download?path=${target}" class="btn-secondary btn-sm" style="text-decoration:none">Download</a>` : ""}
+            <button type="button" class="btn-secondary btn-sm" onclick="startInlineRename(this, '${esc(item.path)}','${esc(item.name)}')">Rename</button>
+            <button type="button" class="btn-danger btn-sm" onclick="startInlineDelete(this, '${esc(item.path)}')">Delete</button>
           </div>
         </td>
       </tr>`;
@@ -224,7 +386,7 @@ async function renderFileManager(container) {
     .filter(([k]) => presets[k] && presets[k] !== data.root)
     .map(
       ([k, label]) =>
-        `<button type="button" class="btn-secondary btn-sm" onclick="applyStoragePreset('${esc(presets[k])}', true)">Switch to ${esc(label)}</button>`
+        `<button type="button" class="btn-secondary btn-sm" onclick="applyStoragePreset('${esc(presets[k])}', true, this)">Switch to ${esc(label)}</button>`
     )
     .join("");
 
@@ -240,22 +402,27 @@ async function renderFileManager(container) {
     <div class="card row-between">
       <div>
         <div class="muted">Shared Directory</div>
-        <div class="mono" style="font-size:0.85rem">${esc(data.root)}${currentFilePath ? "/" + esc(currentFilePath) : ""}</div>
+        <div class="mono" style="font-size:0.86rem;margin-top:2px">${esc(data.root)}${currentFilePath ? "/" + esc(currentFilePath) : ""}</div>
       </div>
       <div class="row-gap">
-        ${currentFilePath ? `<button class="btn-secondary btn-sm" onclick="openFileItem('${esc(parentPath)}', true)">Up Folder</button>` : ""}
-        <button class="btn-secondary btn-sm" onclick="createFolderPrompt()">New Folder</button>
+        ${currentFilePath ? `<button type="button" class="btn-secondary btn-sm" onclick="openFileItem('${esc(parentPath)}', true)">Up Folder</button>` : ""}
+        <button id="toggleNewFolderBtn" type="button" class="btn-secondary btn-sm">New Folder</button>
       </div>
     </div>
+    <form id="newFolderForm" class="card row-gap" hidden>
+      <input id="newFolderInput" type="text" placeholder="Folder name..." style="flex:1;min-width:180px;margin:0" required>
+      <button id="createFolderSubmitBtn" type="submit" class="btn-sm">Create Folder</button>
+      <button id="cancelNewFolderBtn" type="button" class="btn-secondary btn-sm">Cancel</button>
+    </form>
     ${emptyHintHtml}
     <div class="card row-between">
       <form id="fileSearchForm" class="row-gap" style="flex:1">
         <input id="fileSearchInput" type="search" value="${esc(currentFileSearch)}" placeholder="Search files..." style="max-width:260px;margin:0">
-        <button type="submit" class="btn-secondary btn-sm">Search</button>
+        <button id="fileSearchBtn" type="submit" class="btn-secondary btn-sm">Search</button>
       </form>
       <form id="fileUploadForm" class="row-gap">
         <input id="fileUploadInput" type="file" required style="width:auto;margin:0">
-        <button type="submit" class="btn-sm">Upload</button>
+        <button id="fileUploadBtn" type="submit" class="btn-sm">Upload</button>
       </form>
     </div>
     <div class="table-wrap">
@@ -266,25 +433,70 @@ async function renderFileManager(container) {
     </div>
   `;
 
-  document.getElementById("fileSearchForm")?.addEventListener("submit", (e) => {
+  const nfForm = document.getElementById("newFolderForm");
+  document.getElementById("toggleNewFolderBtn")?.addEventListener("click", () => {
+    if (nfForm) {
+      nfForm.hidden = !nfForm.hidden;
+      if (!nfForm.hidden) document.getElementById("newFolderInput")?.focus();
+    }
+  });
+  document.getElementById("cancelNewFolderBtn")?.addEventListener("click", () => {
+    if (nfForm) nfForm.hidden = true;
+  });
+  nfForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const name = document.getElementById("newFolderInput")?.value?.trim();
+    const btn = document.getElementById("createFolderSubmitBtn");
+    if (!name) return;
+    setBtnBusy(btn, true, "Creating...");
+    try {
+      await apiJson("/api/files/folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: currentFilePath, name }),
+      });
+      showToast(`Folder "${name}" created.`, "success");
+      await renderCurrentSection();
+    } catch (err) {
+      showNotice(err.message, "error");
+      showToast(err.message, "error");
+      setBtnBusy(btn, false);
+    }
+  });
+
+  document.getElementById("fileSearchForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("fileSearchBtn");
     currentFileSearch = document.getElementById("fileSearchInput")?.value || "";
-    renderFileManager(container);
+    setBtnBusy(btn, true, "Searching...");
+    try {
+      await renderFileManager(container);
+    } catch (err) {
+      showNotice(err.message, "error");
+      showToast(err.message, "error");
+    } finally {
+      setBtnBusy(btn, false);
+    }
   });
 
   document.getElementById("fileUploadForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const input = document.getElementById("fileUploadInput");
+    const btn = document.getElementById("fileUploadBtn");
     if (!input?.files?.[0]) return;
     const fd = new FormData();
     fd.append("path", currentFilePath);
     fd.append("file", input.files[0]);
+    setBtnBusy(btn, true, "Uploading...");
     try {
-      await apiJson("/api/files/upload", { method: "POST", body: fd });
-      showNotice("File uploaded.", "success");
+      await apiJson("/api/files/upload", { method: "POST", body: fd }, 60000);
+      showNotice("File uploaded successfully.", "success");
+      showToast("File uploaded.", "success");
       await renderFileManager(container);
     } catch (err) {
       showNotice(err.message, "error");
+      showToast(err.message, "error");
+      setBtnBusy(btn, false);
     }
   });
 }
@@ -298,44 +510,70 @@ function openFileItem(relPath, isDir) {
   }
 }
 
-async function createFolderPrompt() {
-  const name = prompt("New folder name:");
-  if (!name) return;
-  try {
-    await apiJson("/api/files/folder", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: currentFilePath, name }),
-    });
-    renderCurrentSection();
-  } catch (err) {
-    showNotice(err.message, "error");
-  }
+function startInlineRename(btn, relPath, oldName) {
+  const cell = btn.closest("td");
+  if (!cell) return;
+  const orig = cell.innerHTML;
+  cell.innerHTML = `<div class="row-gap">
+    <input type="text" class="inline-rename-input" value="${esc(oldName)}" style="width:150px;margin:0;padding:5px 8px;font-size:0.78rem">
+    <button type="button" class="btn-sm inline-rename-save">Save</button>
+    <button type="button" class="btn-secondary btn-sm inline-rename-cancel">Cancel</button>
+  </div>`;
+  const input = cell.querySelector(".inline-rename-input");
+  const saveBtn = cell.querySelector(".inline-rename-save");
+  const cancelBtn = cell.querySelector(".inline-rename-cancel");
+  input?.focus();
+  cancelBtn?.addEventListener("click", () => {
+    cell.innerHTML = orig;
+  });
+  saveBtn?.addEventListener("click", async () => {
+    const newName = input?.value?.trim();
+    if (!newName || newName === oldName) {
+      cell.innerHTML = orig;
+      return;
+    }
+    setBtnBusy(saveBtn, true, "Saving...");
+    try {
+      await apiJson("/api/files/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: relPath, new_name: newName }),
+      });
+      showToast(`Renamed to "${newName}".`, "success");
+      await renderCurrentSection();
+    } catch (err) {
+      showNotice(err.message, "error");
+      showToast(err.message, "error");
+      setBtnBusy(saveBtn, false);
+    }
+  });
 }
 
-async function promptRename(relPath, oldName) {
-  const newName = prompt("Rename to:", oldName);
-  if (!newName || newName === oldName) return;
-  try {
-    await apiJson("/api/files/rename", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: relPath, new_name: newName }),
-    });
-    renderCurrentSection();
-  } catch (err) {
-    showNotice(err.message, "error");
-  }
-}
-
-async function deleteFileItem(relPath) {
-  if (!confirm(`Delete ${relPath}?`)) return;
-  try {
-    await apiJson(`/api/files?path=${encodeURIComponent(relPath)}`, { method: "DELETE" });
-    renderCurrentSection();
-  } catch (err) {
-    showNotice(err.message, "error");
-  }
+function startInlineDelete(btn, relPath) {
+  const cell = btn.closest("td");
+  if (!cell) return;
+  const orig = cell.innerHTML;
+  cell.innerHTML = `<div class="row-gap">
+    <button type="button" class="btn-danger btn-sm inline-del-confirm">Confirm Delete</button>
+    <button type="button" class="btn-secondary btn-sm inline-del-cancel">Cancel</button>
+  </div>`;
+  const confirmBtn = cell.querySelector(".inline-del-confirm");
+  const cancelBtn = cell.querySelector(".inline-del-cancel");
+  cancelBtn?.addEventListener("click", () => {
+    cell.innerHTML = orig;
+  });
+  confirmBtn?.addEventListener("click", async () => {
+    setBtnBusy(confirmBtn, true, "Deleting...");
+    try {
+      await apiJson(`/api/files?path=${encodeURIComponent(relPath)}`, { method: "DELETE" });
+      showToast(`Deleted "${relPath}".`, "success");
+      await renderCurrentSection();
+    } catch (err) {
+      showNotice(err.message, "error");
+      showToast(err.message, "error");
+      setBtnBusy(confirmBtn, false);
+    }
+  });
 }
 
 async function renderProtocol(container, proto, overview) {
@@ -346,25 +584,30 @@ async function renderProtocol(container, proto, overview) {
 
   if (proto === "tunnel") {
     let qrHtml = "";
+    let qrErr = "";
     if (info.public_url) {
-      const qr = await apiJson(`/api/qr?url=${encodeURIComponent(info.public_url)}`).catch(() => null);
-      if (qr?.data_url) qrHtml = `<div class="qr-box"><img src="${qr.data_url}" alt="Public Tunnel QR"></div>`;
+      try {
+        const qr = await apiJson(`/api/qr?url=${encodeURIComponent(info.public_url)}`);
+        if (qr?.data_url) qrHtml = `<div class="qr-box"><img src="${qr.data_url}" alt="Public Tunnel QR"></div>`;
+      } catch (e) {
+        qrErr = e.message || "QR unavailable";
+      }
     }
     container.innerHTML = `
       <div class="card row-between">
         <div>
           <h3>Cloudflare Quick Tunnel (Public HTTPS)</h3>
-          <p class="muted">cloudflared installed: ${info.installed ? "Yes" : "No"} · Status: ${running ? "Running" : "Stopped"} · Registered: ${info.registered ? "Yes" : "Pending"}</p>
-          ${info.public_url ? `<p class="mono"><a href="${esc(info.public_url)}" target="_blank" style="color:#818cf8">${esc(info.public_url)}</a></p>` : ""}
+          <p class="muted" style="margin:0">cloudflared installed: ${info.installed ? "Yes" : "No"} · Status: ${running ? "Running" : "Stopped"} · Registered: ${info.registered ? "Yes" : "Pending"}</p>
+          ${info.public_url ? `<p class="mono" style="margin:8px 0 0"><a href="${esc(info.public_url)}" target="_blank" style="color:#818cf8">${esc(info.public_url)}</a></p>` : ""}
           ${info.last_error ? `<p class="error-msg">${esc(info.last_error)}</p>` : ""}
         </div>
         <div class="row-gap">
-          <button class="${running ? "btn-danger" : ""}" onclick="toggleServer('tunnel','${running ? "stop" : "start"}')">
+          <button type="button" class="${running ? "btn-danger" : ""}" onclick="toggleServer('tunnel','${running ? "stop" : "start"}', this)">
             ${running ? "Stop Tunnel" : "Start Quick Tunnel"}
           </button>
         </div>
       </div>
-      ${qrHtml ? `<div class="card"><h3>Scan QR on Remote Phone</h3>${qrHtml}</div>` : ""}
+      ${qrHtml ? `<div class="card"><h3>Scan QR on Remote Phone</h3>${qrHtml}</div>` : qrErr ? `<div class="notice-banner error">${esc(qrErr)}</div>` : ""}
       <div class="card">
         <h3>Tunnel Connection Logs</h3>
         <pre class="mono">${esc((info.logs || []).join("\n") || "Tunnel not started yet.")}</pre>
@@ -381,31 +624,35 @@ async function renderProtocol(container, proto, overview) {
   let httpQr = "";
   if (proto === "http" && running) {
     const primaryUrl = `http://${ip}:${info.port}`;
-    const qr = await apiJson(`/api/qr?url=${encodeURIComponent(primaryUrl)}`).catch(() => null);
-    if (qr?.data_url) httpQr = `<div class="card"><h3>Wi-Fi / Hotspot QR Access</h3><div class="qr-box"><img src="${qr.data_url}" alt="HTTP QR"></div></div>`;
+    try {
+      const qr = await apiJson(`/api/qr?url=${encodeURIComponent(primaryUrl)}`);
+      if (qr?.data_url) httpQr = `<div class="card"><h3>Wi-Fi / Hotspot QR Access</h3><div class="qr-box"><img src="${qr.data_url}" alt="HTTP QR"></div></div>`;
+    } catch (e) {
+      httpQr = `<div class="notice-banner error">${esc(e.message || "QR generation failed.")}</div>`;
+    }
   }
 
   container.innerHTML = `
     <div class="card row-between">
       <div>
         <h3>${esc(proto.toUpperCase())} Server</h3>
-        <p class="muted mono">State: ${running ? "Running" : "Stopped"} · Bind: ${esc(info.host)}:${esc(info.port)} · Uptime: ${esc(info.uptime_sec || 0)}s</p>
+        <p class="muted mono" style="margin:0">State: ${running ? "Running" : "Stopped"} · Bind: ${esc(info.host)}:${esc(info.port)} · Uptime: ${esc(info.uptime_sec || 0)}s</p>
       </div>
       <div class="row-gap">
-        ${running ? `<button class="btn-secondary" onclick="toggleServer('${esc(proto)}','restart')">Restart</button>` : ""}
-        <button class="${running ? "btn-danger" : ""}" onclick="toggleServer('${esc(proto)}','${running ? "stop" : "start"}')">
+        ${running ? `<button type="button" class="btn-secondary" onclick="toggleServer('${esc(proto)}','restart', this)">Restart</button>` : ""}
+        <button type="button" class="${running ? "btn-danger" : ""}" onclick="toggleServer('${esc(proto)}','${running ? "stop" : "start"}', this)">
           ${running ? "Stop Server" : "Start Server"}
         </button>
       </div>
     </div>
     <div class="panel-grid">
       <form id="srvCfgForm" class="card">
-        <h3>Port & Visitor Access</h3>
+        <h3>Port &amp; Visitor Access</h3>
         <label>Port (1024-65535)
           <input id="srvPortInput" type="number" min="1024" max="65535" value="${esc(info.port)}">
         </label>
         ${(proto === "http" || proto === "webdav") ? `<label class="row-gap" style="cursor:pointer"><input id="srvAuthCheck" type="checkbox" ${(overview.config?.servers?.[proto]?.require_auth ?? true) ? "checked" : ""}> Require Username/Password Login</label>` : ""}
-        <button type="submit">Save Configuration</button>
+        <button id="srvCfgSaveBtn" type="submit">Save Configuration</button>
       </form>
       <div class="card">
         <h3>Wi-Fi / Hotspot / LAN Endpoints</h3>
@@ -417,20 +664,26 @@ async function renderProtocol(container, proto, overview) {
 
   document.getElementById("srvCfgForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const btn = document.getElementById("srvCfgSaveBtn");
     const port = Number(document.getElementById("srvPortInput")?.value);
     const authEl = document.getElementById("srvAuthCheck");
     const payload = { port };
     if (authEl) payload.require_auth = authEl.checked;
+    setBtnBusy(btn, true, "Saving...");
     try {
       await apiJson(`/api/servers/${proto}/config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      showNotice("Configuration updated. Restart server to apply port changes.", "success");
+      const msg = "Configuration saved. Restart server to apply port changes.";
+      showNotice(msg, "success");
+      showToast(msg, "success");
       await renderCurrentSection();
     } catch (err) {
       showNotice(err.message, "error");
+      showToast(err.message, "error");
+      setBtnBusy(btn, false);
     }
   });
 }
@@ -445,10 +698,10 @@ function renderNetworkMonitor(container, net) {
 
   container.innerHTML = `
     <div class="panel-grid">
-      <div class="card"><h3>Primary Local IP</h3><div class="mono">${esc(net.local_ip)}</div></div>
-      <div class="card"><h3>Gateway</h3><div class="mono">${esc(net.gateway)}</div></div>
-      <div class="card"><h3>DNS Servers</h3><div class="mono">${esc((net.dns_servers || []).join(", ") || "System")}</div></div>
-      <div class="card"><h3>Environment</h3><div class="mono">${esc(net.environment?.os)} · ${esc(net.environment?.machine)}</div></div>
+      <div class="card"><div class="muted">Primary Local IP</div><div class="kpi-val mono">${esc(net.local_ip)}</div></div>
+      <div class="card"><div class="muted">Gateway</div><div class="kpi-val mono">${esc(net.gateway)}</div></div>
+      <div class="card"><div class="muted">DNS Servers</div><div class="mono" style="margin-top:8px">${esc((net.dns_servers || []).join(", ") || "System")}</div></div>
+      <div class="card"><div class="muted">Environment</div><div class="mono" style="margin-top:8px">${esc(net.environment?.os)} · ${esc(net.environment?.machine)}</div></div>
     </div>
     <div class="table-wrap">
       <table>
@@ -479,29 +732,31 @@ function renderNetworkAnalyzer(container) {
         </select>
         <input id="azTarget" type="text" value="example.com" placeholder="Host or https://URL" style="flex:1;min-width:180px;margin:0">
         <input id="azPort" type="number" value="443" style="max-width:100px;margin:0">
-        <button type="submit">Run</button>
+        <button id="azRunBtn" type="submit">Run Diagnostic</button>
       </form>
     </div>
     <div class="card">
       <h3>PCAP Capture Analyzer (Non-root)</h3>
       <form id="pcapForm" class="row-gap">
         <input id="pcapFile" type="file" accept=".pcap,.cap" required style="width:auto;margin:0">
-        <button type="submit" class="btn-secondary">Analyze .pcap</button>
+        <button id="pcapRunBtn" type="submit" class="btn-secondary">Analyze .pcap</button>
       </form>
     </div>
     <div class="card">
       <h3>Result</h3>
-      <pre id="azOutput" class="mono">Select a diagnostic tool and click Run.</pre>
+      <pre id="azOutput" class="mono">Select a diagnostic tool and click Run Diagnostic.</pre>
     </div>
   `;
 
   document.getElementById("analyzerForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const btn = document.getElementById("azRunBtn");
     const tool = document.getElementById("azTool").value;
     const target = document.getElementById("azTarget").value;
     const port = Number(document.getElementById("azPort").value || 443);
     const out = document.getElementById("azOutput");
-    out.textContent = "Running...";
+    out.textContent = `Running ${tool.toUpperCase()} diagnostic...`;
+    setBtnBusy(btn, true, "Running...");
     const body =
       tool === "dns"
         ? { domain: target }
@@ -515,23 +770,34 @@ function renderNetworkAnalyzer(container) {
         body: JSON.stringify(body),
       });
       out.textContent = typeof data.output === "string" ? data.output : JSON.stringify(data, null, 2);
+      showToast(`${tool.toUpperCase()} diagnostic completed.`, "success");
     } catch (err) {
       out.textContent = `Error: ${err.message}`;
+      showToast(err.message, "error");
+    } finally {
+      setBtnBusy(btn, false);
     }
   });
 
   document.getElementById("pcapForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const file = document.getElementById("pcapFile")?.files?.[0];
+    const btn = document.getElementById("pcapRunBtn");
     if (!file) return;
     const fd = new FormData();
     fd.append("pcap", file);
     const out = document.getElementById("azOutput");
+    out.textContent = `Parsing ${file.name}...`;
+    setBtnBusy(btn, true, "Analyzing...");
     try {
-      const data = await apiJson("/api/analyzer/pcap", { method: "POST", body: fd });
+      const data = await apiJson("/api/analyzer/pcap", { method: "POST", body: fd }, 30000);
       out.textContent = JSON.stringify(data, null, 2);
+      showToast("PCAP analysis completed.", "success");
     } catch (err) {
       out.textContent = `Error: ${err.message}`;
+      showToast(err.message, "error");
+    } finally {
+      setBtnBusy(btn, false);
     }
   });
 }
@@ -539,10 +805,10 @@ function renderNetworkAnalyzer(container) {
 function renderBandwidth(container, bw) {
   container.innerHTML = `
     <div class="panel-grid">
-      <div class="card"><h3>Upload Speed</h3><div class="mono" style="font-size:1.3rem">${fmtBytes(bw.upload_bps)}/s</div></div>
-      <div class="card"><h3>Download Speed</h3><div class="mono" style="font-size:1.3rem">${fmtBytes(bw.download_bps)}/s</div></div>
-      <div class="card"><h3>Total Uploaded</h3><div class="mono" style="font-size:1.3rem">${fmtBytes(bw.total_uploaded)}</div><div class="muted mono">Session: ${fmtBytes(bw.session_uploaded)}</div></div>
-      <div class="card"><h3>Total Downloaded</h3><div class="mono" style="font-size:1.3rem">${fmtBytes(bw.total_downloaded)}</div><div class="muted mono">Session: ${fmtBytes(bw.session_downloaded)}</div></div>
+      <div class="card"><div class="muted">Upload Speed</div><div class="kpi-val mono">${fmtBytes(bw.upload_bps)}/s</div></div>
+      <div class="card"><div class="muted">Download Speed</div><div class="kpi-val mono">${fmtBytes(bw.download_bps)}/s</div></div>
+      <div class="card"><div class="muted">Total Uploaded</div><div class="kpi-val mono">${fmtBytes(bw.total_uploaded)}</div><div class="muted mono" style="margin-top:4px">Session: ${fmtBytes(bw.session_uploaded)}</div></div>
+      <div class="card"><div class="muted">Total Downloaded</div><div class="kpi-val mono">${fmtBytes(bw.total_downloaded)}</div><div class="muted mono" style="margin-top:4px">Session: ${fmtBytes(bw.session_downloaded)}</div></div>
     </div>
   `;
 }
@@ -573,10 +839,20 @@ async function renderHistory(container) {
 }
 
 async function renderSettings(container, cfg) {
-  const [fullCfg, usersData] = await Promise.all([
-    apiJson("/api/settings").catch(() => cfg),
-    apiJson("/api/users").catch(() => ({ users: [], current_user: "", db_path: "data/netshare.db" })),
+  const [settingsRes, usersRes] = await Promise.allSettled([
+    apiJson("/api/settings"),
+    apiJson("/api/users"),
   ]);
+  const fullCfg = settingsRes.status === "fulfilled" ? settingsRes.value : cfg;
+  const usersData =
+    usersRes.status === "fulfilled"
+      ? usersRes.value
+      : { users: [], current_user: "", db_path: "data/netshare.db", error: usersRes.reason?.message };
+
+  if (usersRes.status === "rejected") {
+    showNotice(`Could not load user database: ${usersRes.reason?.message || "Unknown error"}`, "error");
+  }
+
   const presets = fullCfg.storage_presets || {};
   const presetBtns = [
     ["all_shared", "All Phone Storage (Photos/Videos/Files)"],
@@ -589,7 +865,7 @@ async function renderSettings(container, cfg) {
     .filter(([k]) => presets[k])
     .map(
       ([k, label]) =>
-        `<button type="button" class="btn-secondary btn-sm" onclick="applyStoragePreset('${esc(presets[k])}')">${esc(label)}</button>`
+        `<button type="button" class="btn-secondary btn-sm" onclick="applyStoragePreset('${esc(presets[k])}', true, this)">${esc(label)}</button>`
     )
     .join("");
 
@@ -599,7 +875,7 @@ async function renderSettings(container, cfg) {
       <td class="mono">${esc(u.username)}</td>
       <td>${esc(u.role === "viewer" ? "Visitor (Download Only)" : u.role === "admin" ? "Admin" : "Standard User")}</td>
       <td style="text-align:right">
-        ${u.username !== usersData.current_user ? `<button type="button" class="btn-danger btn-sm" onclick="deleteAccessUser('${esc(u.username)}')">Remove</button>` : '<span class="muted">Active</span>'}
+        ${u.username !== usersData.current_user ? `<button type="button" class="btn-danger btn-sm" onclick="deleteAccessUser('${esc(u.username)}', this)">Remove</button>` : '<span class="muted">Active</span>'}
       </td>
     </tr>`
     )
@@ -608,7 +884,7 @@ async function renderSettings(container, cfg) {
   container.innerHTML = `
     <div class="panel-grid">
       <form id="settingsForm" class="card">
-        <h3>Phone Storage & Visitor Sharing Policy</h3>
+        <h3>Phone Storage &amp; Visitor Sharing Policy</h3>
         ${presetBtns ? `<div style="margin-bottom:12px"><div class="muted" style="margin-bottom:6px">1-Click Storage Presets (Android Termux):</div><div class="row-gap">${presetBtns}</div></div>` : ""}
         <label>Shared Directory
           <input id="setSharedDir" type="text" value="${esc(fullCfg.shared_dir)}">
@@ -622,7 +898,7 @@ async function renderSettings(container, cfg) {
         <label class="row-gap" style="cursor:pointer">
           <input id="setVisitorRo" type="checkbox" ${fullCfg.visitor_read_only !== false ? "checked" : ""}> Visitor Download-Only Mode (block visitor uploads/edits)
         </label>
-        <button type="submit">Save Settings</button>
+        <button id="saveSettingsBtn" type="submit">Save Settings</button>
       </form>
       <div style="display:flex;flex-direction:column;gap:16px">
         <form id="createUserForm" class="card">
@@ -641,18 +917,18 @@ async function renderSettings(container, cfg) {
               <option value="admin">Administrator (Full Dashboard Access)</option>
             </select>
           </label>
-          <button type="submit">Save User to Database</button>
+          <button id="createUserBtn" type="submit">Save User to Database</button>
         </form>
         <form id="pwForm" class="card">
           <h3>Change Current Admin Password</h3>
           <label>New Password (min 4 chars)
             <input id="setNewPw" type="password" minlength="4" required>
           </label>
-          <button type="submit" class="btn-secondary">Update Password</button>
+          <button id="updatePwBtn" type="submit" class="btn-secondary">Update Password</button>
         </form>
       </div>
     </div>
-    <div class="table-wrap" style="margin-top:16px">
+    <div class="table-wrap">
       <table>
         <thead><tr><th>Username</th><th>Access Role</th><th style="text-align:right">Action</th></tr></thead>
         <tbody>${userRows || '<tr><td colspan="3" class="muted">No users found.</td></tr>'}</tbody>
@@ -662,6 +938,8 @@ async function renderSettings(container, cfg) {
 
   document.getElementById("settingsForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const btn = document.getElementById("saveSettingsBtn");
+    setBtnBusy(btn, true, "Saving...");
     try {
       await apiJson("/api/settings", {
         method: "POST",
@@ -674,13 +952,19 @@ async function renderSettings(container, cfg) {
         }),
       });
       showNotice("Settings saved.", "success");
+      showToast("Settings saved.", "success");
     } catch (err) {
       showNotice(err.message, "error");
+      showToast(err.message, "error");
+    } finally {
+      setBtnBusy(btn, false);
     }
   });
 
   document.getElementById("createUserForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const btn = document.getElementById("createUserBtn");
+    setBtnBusy(btn, true, "Saving User...");
     try {
       await apiJson("/api/users", {
         method: "POST",
@@ -692,14 +976,19 @@ async function renderSettings(container, cfg) {
         }),
       });
       showNotice("User saved to persistent Termux SQLite database.", "success");
+      showToast("User saved to persistent database.", "success");
       await renderCurrentSection();
     } catch (err) {
       showNotice(err.message, "error");
+      showToast(err.message, "error");
+      setBtnBusy(btn, false);
     }
   });
 
   document.getElementById("pwForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const btn = document.getElementById("updatePwBtn");
+    setBtnBusy(btn, true, "Updating...");
     try {
       await apiJson("/api/settings/password", {
         method: "POST",
@@ -708,26 +997,34 @@ async function renderSettings(container, cfg) {
       });
       document.getElementById("setNewPw").value = "";
       showNotice("Password updated.", "success");
+      showToast("Administrator password updated.", "success");
     } catch (err) {
       showNotice(err.message, "error");
+      showToast(err.message, "error");
+    } finally {
+      setBtnBusy(btn, false);
     }
   });
 }
 
-async function deleteAccessUser(username) {
-  if (!confirm(`Remove login access for '${username}'?`)) return;
+async function deleteAccessUser(username, btnEl = null) {
+  setBtnBusy(btnEl, true, "Removing...");
   try {
     await apiJson(`/api/users/${encodeURIComponent(username)}`, { method: "DELETE" });
     showNotice(`Removed user '${username}'.`, "success");
+    showToast(`Removed user '${username}'.`, "success");
     await renderCurrentSection();
   } catch (err) {
     showNotice(err.message, "error");
+    showToast(err.message, "error");
+    setBtnBusy(btnEl, false);
   }
 }
 
-async function applyStoragePreset(dirPath, reloadAll = true) {
+async function applyStoragePreset(dirPath, reloadAll = true, btnEl = null) {
   const input = document.getElementById("setSharedDir");
   if (input) input.value = dirPath;
+  setBtnBusy(btnEl, true, "Switching...");
   try {
     await apiJson("/api/settings", {
       method: "POST",
@@ -735,9 +1032,13 @@ async function applyStoragePreset(dirPath, reloadAll = true) {
       body: JSON.stringify({ shared_dir: dirPath }),
     });
     currentFilePath = "";
-    showNotice(`Shared folder switched to: ${dirPath}`, "success");
+    const msg = `Shared folder switched to: ${dirPath}`;
+    showNotice(msg, "success");
+    showToast(msg, "success");
     if (reloadAll) await renderCurrentSection();
   } catch (err) {
     showNotice(err.message, "error");
+    showToast(err.message, "error");
+    setBtnBusy(btnEl, false);
   }
 }
