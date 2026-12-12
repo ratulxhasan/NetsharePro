@@ -33,6 +33,8 @@ class Database:
 
     def init_schema(self) -> None:
         with self._lock, self.connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=FULL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -91,6 +93,18 @@ class Database:
             ).fetchone()
             return dict(row) if row else None
 
+    def list_users(self) -> List[Dict[str, Any]]:
+        with self._lock, self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, username, role, created_at FROM users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, username ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def count_admins(self) -> int:
+        with self._lock, self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'").fetchone()
+            return int(row["cnt"]) if row else 0
+
     def has_any_user(self) -> bool:
         with self._lock, self.connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
@@ -109,6 +123,12 @@ class Database:
                 """,
                 (username, password_hash, role, now),
             )
+
+    def delete_user(self, username: str) -> bool:
+        with self._lock, self.connect() as conn:
+            cur = conn.execute("DELETE FROM users WHERE username = ?", (username,))
+            conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
+            return cur.rowcount > 0
 
     def create_session(self, token: str, username: str, ip_address: str, ttl_seconds: int) -> None:
         now = time.time()

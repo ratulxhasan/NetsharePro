@@ -69,7 +69,15 @@ class DashboardService:
                 token = auth_header[7:].strip()
             else:
                 token = request.cookies.get("ns_dash_token", "")
-            return self.db.get_session(token) if token else None
+            if not token:
+                return None
+            sess = self.db.get_session(token)
+            if not sess:
+                return None
+            user = self.db.get_user(sess["username"])
+            if not user or user.get("role") != "admin":
+                return None
+            return sess
 
         @app.get("/")
         def index():
@@ -125,6 +133,9 @@ class DashboardService:
                 self.rate_limiter.record_failure(ip)
                 self.db.log_access("dash_login_failed", ip, username, "Invalid credentials")
                 return jsonify({"detail": "Invalid username or password."}), 401
+            if user.get("role") != "admin":
+                self.db.log_access("dash_login_denied", ip, username, "Non-admin role denied dashboard login")
+                return jsonify({"detail": "Only administrators can sign in to the dashboard. Share users can log in to HTTP/FTP/SFTP/WebDAV."}), 403
             self.rate_limiter.reset(ip)
             token = generate_token()
             ttl = int(self.config_manager.get("session_ttl_minutes", 120)) * 60
@@ -395,6 +406,62 @@ class DashboardService:
                 return jsonify({"detail": "Password must be at least 4 characters."}), 400
             self.db.upsert_user(sess["username"], hash_password(new_pw), "admin")
             return jsonify({"ok": True})
+
+        @app.get("/api/users")
+        def get_users():
+            sess = require_session()
+            if not sess:
+                return jsonify({"detail": "Authentication required."}), 401
+            return jsonify(
+                {
+                    "users": self.db.list_users(),
+                    "current_user": sess["username"],
+                    "db_path": str(self.db.db_path),
+                }
+            )
+
+        @app.post("/api/users")
+        def create_or_update_user():
+            sess = require_session()
+            if not sess:
+                return jsonify({"detail": "Authentication required."}), 401
+            import re
+
+            body = request.get_json(silent=True) or {}
+            username = str(body.get("username", "")).strip()
+            password = str(body.get("password", ""))
+            role = str(body.get("role", "viewer")).strip().lower()
+            if not re.fullmatch(r"[A-Za-z0-9._-]{2,32}", username):
+                return jsonify({"detail": "Username must be 2-32 chars (letters, numbers, ., _, -)."}), 400
+            if len(password) < 4:
+                return jsonify({"detail": "Password must be at least 4 characters."}), 400
+            if role not in {"viewer", "user", "admin"}:
+                return jsonify({"detail": "Role must be viewer, user, or admin."}), 400
+            if username == sess["username"] and role != "admin" and self.db.count_admins() <= 1:
+                return jsonify({"detail": "Cannot downgrade the only admin account."}), 400
+
+            self.db.upsert_user(username, hash_password(password), role)
+            ip = request.remote_addr or "127.0.0.1"
+            self.db.log_access("user_saved", ip, sess["username"], f"User '{username}' ({role})")
+            return jsonify({"ok": True, "users": self.db.list_users()})
+
+        @app.delete("/api/users/<username>")
+        def remove_user(username: str):
+            sess = require_session()
+            if not sess:
+                return jsonify({"detail": "Authentication required."}), 401
+            clean = username.strip()
+            if clean == sess["username"]:
+                return jsonify({"detail": "You cannot delete the currently signed-in account."}), 400
+            target = self.db.get_user(clean)
+            if not target:
+                return jsonify({"detail": "User not found."}), 404
+            if target.get("role") == "admin" and self.db.count_admins() <= 1:
+                return jsonify({"detail": "Cannot delete the last administrator account."}), 400
+            self.db.delete_user(clean)
+            ip = request.remote_addr or "127.0.0.1"
+            self.db.log_access("user_deleted", ip, sess["username"], f"Deleted user '{clean}'")
+            return jsonify({"ok": True, "users": self.db.list_users()})
 
         return app
 

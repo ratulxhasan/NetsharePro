@@ -250,7 +250,8 @@ a{{color:#a5b4fc;text-decoration:none}}
             username = authenticate()
             if not username:
                 return auth_challenge()
-            if bool(self.config_manager.get("visitor_read_only", True)):
+            user_rec = self.db.get_user(username)
+            if bool(self.config_manager.get("visitor_read_only", True)) or (user_rec and user_rec.get("role") == "viewer"):
                 abort(403, "Visitor read-only mode is enabled.")
             uploaded = request.files.get("file")
             rel = request.form.get("path", "")

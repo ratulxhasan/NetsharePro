@@ -573,7 +573,10 @@ async function renderHistory(container) {
 }
 
 async function renderSettings(container, cfg) {
-  const fullCfg = await apiJson("/api/settings").catch(() => cfg);
+  const [fullCfg, usersData] = await Promise.all([
+    apiJson("/api/settings").catch(() => cfg),
+    apiJson("/api/users").catch(() => ({ users: [], current_user: "", db_path: "data/netshare.db" })),
+  ]);
   const presets = fullCfg.storage_presets || {};
   const presetBtns = [
     ["all_shared", "All Phone Storage (Photos/Videos/Files)"],
@@ -587,6 +590,18 @@ async function renderSettings(container, cfg) {
     .map(
       ([k, label]) =>
         `<button type="button" class="btn-secondary btn-sm" onclick="applyStoragePreset('${esc(presets[k])}')">${esc(label)}</button>`
+    )
+    .join("");
+
+  const userRows = (usersData.users || [])
+    .map(
+      (u) => `<tr>
+      <td class="mono">${esc(u.username)}</td>
+      <td>${esc(u.role === "viewer" ? "Visitor (Download Only)" : u.role === "admin" ? "Admin" : "Standard User")}</td>
+      <td style="text-align:right">
+        ${u.username !== usersData.current_user ? `<button type="button" class="btn-danger btn-sm" onclick="deleteAccessUser('${esc(u.username)}')">Remove</button>` : '<span class="muted">Active</span>'}
+      </td>
+    </tr>`
     )
     .join("");
 
@@ -609,13 +624,39 @@ async function renderSettings(container, cfg) {
         </label>
         <button type="submit">Save Settings</button>
       </form>
-      <form id="pwForm" class="card">
-        <h3>Change Admin Password</h3>
-        <label>New Password (min 4 chars)
-          <input id="setNewPw" type="password" minlength="4" required>
-        </label>
-        <button type="submit" class="btn-secondary">Update Password</button>
-      </form>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <form id="createUserForm" class="card">
+          <h3>Create Access User (Saved in Termux DB)</h3>
+          <p class="muted mono" style="margin:0 0 10px;font-size:0.78rem">DB: ${esc(usersData.db_path || "data/netshare.db")}</p>
+          <label>Username
+            <input id="newUserUsername" type="text" minlength="2" maxlength="32" placeholder="e.g. guest1" required>
+          </label>
+          <label>Password (min 4 chars)
+            <input id="newUserPassword" type="password" minlength="4" required>
+          </label>
+          <label>Access Role
+            <select id="newUserRole">
+              <option value="viewer">Visitor (Download Only — HTTP/FTP/SFTP/WebDAV)</option>
+              <option value="user">Standard User (Read + Upload via Protocols)</option>
+              <option value="admin">Administrator (Full Dashboard Access)</option>
+            </select>
+          </label>
+          <button type="submit">Save User to Database</button>
+        </form>
+        <form id="pwForm" class="card">
+          <h3>Change Current Admin Password</h3>
+          <label>New Password (min 4 chars)
+            <input id="setNewPw" type="password" minlength="4" required>
+          </label>
+          <button type="submit" class="btn-secondary">Update Password</button>
+        </form>
+      </div>
+    </div>
+    <div class="table-wrap" style="margin-top:16px">
+      <table>
+        <thead><tr><th>Username</th><th>Access Role</th><th style="text-align:right">Action</th></tr></thead>
+        <tbody>${userRows || '<tr><td colspan="3" class="muted">No users found.</td></tr>'}</tbody>
+      </table>
     </div>
   `;
 
@@ -638,6 +679,25 @@ async function renderSettings(container, cfg) {
     }
   });
 
+  document.getElementById("createUserForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await apiJson("/api/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("newUserUsername").value,
+          password: document.getElementById("newUserPassword").value,
+          role: document.getElementById("newUserRole").value,
+        }),
+      });
+      showNotice("User saved to persistent Termux SQLite database.", "success");
+      await renderCurrentSection();
+    } catch (err) {
+      showNotice(err.message, "error");
+    }
+  });
+
   document.getElementById("pwForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
@@ -652,6 +712,17 @@ async function renderSettings(container, cfg) {
       showNotice(err.message, "error");
     }
   });
+}
+
+async function deleteAccessUser(username) {
+  if (!confirm(`Remove login access for '${username}'?`)) return;
+  try {
+    await apiJson(`/api/users/${encodeURIComponent(username)}`, { method: "DELETE" });
+    showNotice(`Removed user '${username}'.`, "success");
+    await renderCurrentSection();
+  } catch (err) {
+    showNotice(err.message, "error");
+  }
 }
 
 async function applyStoragePreset(dirPath, reloadAll = true) {

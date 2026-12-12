@@ -87,6 +87,7 @@ class SFTPServerService:
             def __init__(self, client_ip: str):
                 self.client_ip = client_ip
                 self.event = threading.Event()
+                self.role = "viewer"
 
             def check_channel_request(self, kind, chanid):
                 return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
@@ -94,7 +95,8 @@ class SFTPServerService:
             def check_auth_password(self, username, password):
                 user = db_ref.get_user(username)
                 if user and verify_password(password, user["password_hash"]):
-                    db_ref.log_access("sftp_login", self.client_ip, username, "Authenticated")
+                    self.role = user.get("role", "viewer")
+                    db_ref.log_access("sftp_login", self.client_ip, username, f"Authenticated ({self.role})")
                     return paramiko.AUTH_SUCCESSFUL
                 db_ref.log_access("sftp_auth_failed", self.client_ip, username, "Invalid password")
                 return paramiko.AUTH_FAILED
@@ -106,58 +108,68 @@ class SFTPServerService:
                 except OSError as exc:
                     return paramiko.SFTPServer.convert_errno(exc.errno)
 
-        class ConfinedSFTPServer(paramiko.SFTPServerInterface):
-            def _real(self, path: str) -> Path:
-                return resolve_safe_path(root_dir, path)
+        def make_sftp_cls(ssh_iface: NetShareSSHInterface):
+            class ConfinedSFTPServer(paramiko.SFTPServerInterface):
+                def _real(self, path: str) -> Path:
+                    return resolve_safe_path(root_dir, path)
 
-            def list_folder(self, path):
-                try:
-                    real = self._real(path)
-                    out = []
-                    for entry in real.iterdir():
-                        attr = paramiko.SFTPAttributes.from_stat(entry.stat())
-                        attr.filename = entry.name
-                        out.append(attr)
-                    return out
-                except Exception:
-                    return paramiko.SFTP_PERMISSION_DENIED
+                def list_folder(self, path):
+                    try:
+                        real = self._real(path)
+                        out = []
+                        for entry in real.iterdir():
+                            attr = paramiko.SFTPAttributes.from_stat(entry.stat())
+                            attr.filename = entry.name
+                            out.append(attr)
+                        return out
+                    except Exception:
+                        return paramiko.SFTP_PERMISSION_DENIED
 
-            def stat(self, path):
-                try:
-                    return paramiko.SFTPAttributes.from_stat(self._real(path).stat())
-                except Exception:
-                    return paramiko.SFTP_NO_SUCH_FILE
+                def stat(self, path):
+                    try:
+                        return paramiko.SFTPAttributes.from_stat(self._real(path).stat())
+                    except Exception:
+                        return paramiko.SFTP_NO_SUCH_FILE
 
-            def open(self, path, flags, attr):
-                try:
-                    real = self._real(path)
-                    mode = "rb"
-                    if flags & os.O_WRONLY:
-                        mode = "wb"
-                    elif flags & os.O_RDWR:
-                        mode = "r+b" if real.exists() else "w+b"
-                    fh = open(real, mode)
-                    handle = ConfinedSFTPHandle(flags)
-                    handle.filename = str(real)
-                    handle.readfile = fh
-                    handle.writefile = fh
-                    return handle
-                except Exception:
-                    return paramiko.SFTP_PERMISSION_DENIED
+                def open(self, path, flags, attr):
+                    try:
+                        is_write = bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
+                        if is_write and ssh_iface.role == "viewer":
+                            return paramiko.SFTP_PERMISSION_DENIED
+                        real = self._real(path)
+                        mode = "rb"
+                        if flags & os.O_WRONLY:
+                            mode = "wb"
+                        elif flags & os.O_RDWR:
+                            mode = "r+b" if real.exists() else "w+b"
+                        fh = open(real, mode)
+                        handle = ConfinedSFTPHandle(flags)
+                        handle.filename = str(real)
+                        handle.readfile = fh
+                        handle.writefile = fh
+                        return handle
+                    except Exception:
+                        return paramiko.SFTP_PERMISSION_DENIED
 
-            def remove(self, path):
-                try:
-                    self._real(path).unlink()
-                    return paramiko.SFTP_OK
-                except Exception:
-                    return paramiko.SFTP_PERMISSION_DENIED
+                def remove(self, path):
+                    if ssh_iface.role == "viewer":
+                        return paramiko.SFTP_PERMISSION_DENIED
+                    try:
+                        self._real(path).unlink()
+                        return paramiko.SFTP_OK
+                    except Exception:
+                        return paramiko.SFTP_PERMISSION_DENIED
 
-            def mkdir(self, path, attr):
-                try:
-                    self._real(path).mkdir(parents=True, exist_ok=True)
-                    return paramiko.SFTP_OK
-                except Exception:
-                    return paramiko.SFTP_PERMISSION_DENIED
+                def mkdir(self, path, attr):
+                    if ssh_iface.role == "viewer":
+                        return paramiko.SFTP_PERMISSION_DENIED
+                    try:
+                        self._real(path).mkdir(parents=True, exist_ok=True)
+                        return paramiko.SFTP_OK
+                    except Exception:
+                        return paramiko.SFTP_PERMISSION_DENIED
+
+            return ConfinedSFTPServer
 
         while self._running and self._sock:
             try:
@@ -167,11 +179,12 @@ class SFTPServerService:
             except OSError:
                 break
 
+            ssh_iface = NetShareSSHInterface(addr[0])
             transport = paramiko.Transport(client)
             transport.add_server_key(host_key)
-            transport.set_subsystem_handler("sftp", paramiko.SFTPServer, ConfinedSFTPServer)
+            transport.set_subsystem_handler("sftp", paramiko.SFTPServer, make_sftp_cls(ssh_iface))
             try:
-                transport.start_server(server=NetShareSSHInterface(addr[0]))
+                transport.start_server(server=ssh_iface)
             except Exception:
                 transport.close()
 

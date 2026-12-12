@@ -30,8 +30,16 @@ export interface AccessLogRecord {
   createdAt: string;
 }
 
+export interface ShareUser {
+  username: string;
+  passwordHash: string;
+  role: 'viewer' | 'user' | 'admin';
+  createdAt: string;
+}
+
 export interface PersistedState {
   adminUser: { username: string; passwordHash: string } | null;
+  shareUsers: ShareUser[];
   config: {
     sharedDir: string;
     allowUploads: boolean;
@@ -94,6 +102,7 @@ export function verifyPasswordScrypt(password: string, storedHash: string): bool
 function defaultState(): PersistedState {
   return {
     adminUser: null,
+    shareUsers: [],
     config: {
       sharedDir: process.env.NETSHARE_SHARED_DIR
         ? path.resolve(process.env.NETSHARE_SHARED_DIR)
@@ -159,6 +168,7 @@ class StateStore {
           ...base.bandwidthTotals,
           ...(parsed.bandwidthTotals || {}),
         },
+        shareUsers: Array.isArray(parsed.shareUsers) ? parsed.shareUsers : [],
         transferHistory: Array.isArray(parsed.transferHistory) ? parsed.transferHistory : [],
         accessLogs: Array.isArray(parsed.accessLogs) ? parsed.accessLogs : [],
       };
@@ -220,14 +230,88 @@ class StateStore {
     const envPass = this.getEnvAdminPassword();
     if (envPass.length > 0) {
       const expectedUser = this.state.adminUser?.username || 'admin';
-      if (username !== expectedUser) return false;
-      const a = Buffer.from(password);
-      const b = Buffer.from(envPass);
-      return a.length === b.length && crypto.timingSafeEqual(a, b);
+      if (username === expectedUser) {
+        const a = Buffer.from(password);
+        const b = Buffer.from(envPass);
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+      }
     }
-    if (!this.state.adminUser) return false;
-    if (username !== this.state.adminUser.username) return false;
-    return verifyPasswordScrypt(password, this.state.adminUser.passwordHash);
+    if (this.state.adminUser && username === this.state.adminUser.username) {
+      return verifyPasswordScrypt(password, this.state.adminUser.passwordHash);
+    }
+    const extraAdmin = this.state.shareUsers.find((u) => u.username === username && u.role === 'admin');
+    return extraAdmin ? verifyPasswordScrypt(password, extraAdmin.passwordHash) : false;
+  }
+
+  verifyShareCredentials(username: string, password: string): { ok: boolean; role: 'viewer' | 'user' | 'admin' } {
+    if (this.verifyCredentials(username, password)) {
+      return { ok: true, role: 'admin' };
+    }
+    const user = this.state.shareUsers.find((u) => u.username === username);
+    if (user && verifyPasswordScrypt(password, user.passwordHash)) {
+      return { ok: true, role: user.role };
+    }
+    return { ok: false, role: 'viewer' };
+  }
+
+  listShareUsers(): Array<{ username: string; role: 'viewer' | 'user' | 'admin'; createdAt: string }> {
+    const list: Array<{ username: string; role: 'viewer' | 'user' | 'admin'; createdAt: string }> = [];
+    if (this.state.adminUser) {
+      list.push({
+        username: this.state.adminUser.username,
+        role: 'admin',
+        createdAt: 'Primary Admin',
+      });
+    }
+    for (const u of this.state.shareUsers) {
+      list.push({ username: u.username, role: u.role, createdAt: u.createdAt });
+    }
+    return list;
+  }
+
+  upsertShareUser(username: string, password: string, role: 'viewer' | 'user' | 'admin'): void {
+    const clean = username.trim();
+    if (!/^[A-Za-z0-9._-]{2,32}$/.test(clean)) {
+      throw new Error('Username must be 2-32 chars (letters, numbers, ., _, -).');
+    }
+    if (password.length < 4) {
+      throw new Error('Password must be at least 4 characters.');
+    }
+    if (this.state.adminUser && clean === this.state.adminUser.username) {
+      this.updatePassword(password);
+      return;
+    }
+    const existingIdx = this.state.shareUsers.findIndex((u) => u.username === clean);
+    const record: ShareUser = {
+      username: clean,
+      passwordHash: hashPasswordScrypt(password),
+      role,
+      createdAt: new Date().toISOString(),
+    };
+    if (existingIdx >= 0) {
+      this.state.shareUsers[existingIdx] = record;
+    } else {
+      this.state.shareUsers.push(record);
+    }
+    this.save();
+    this.pushLog(`Access user saved: ${clean} (${role})`);
+  }
+
+  deleteShareUser(username: string): boolean {
+    if (this.state.adminUser && username === this.state.adminUser.username) {
+      throw new Error('Cannot delete the primary administrator.');
+    }
+    const before = this.state.shareUsers.length;
+    this.state.shareUsers = this.state.shareUsers.filter((u) => u.username !== username);
+    if (this.state.shareUsers.length !== before) {
+      for (const [tok, sess] of this.sessions.entries()) {
+        if (sess.username === username) this.sessions.delete(tok);
+      }
+      this.save();
+      this.pushLog(`Access user removed: ${username}`);
+      return true;
+    }
+    return false;
   }
 
   isRateLimited(ip: string): { limited: boolean; retryAfter: number } {

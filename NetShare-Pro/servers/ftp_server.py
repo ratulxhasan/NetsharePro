@@ -63,8 +63,10 @@ class FTPServerService:
                 if not user or not verify_password(password, user["password_hash"]):
                     db_ref.log_access("ftp_auth_failed", handler.remote_ip, username, "Invalid password")
                     raise AuthenticationFailed("Invalid credentials")
-                if not self.has_user(username):
-                    self.add_user(username, "*", shared_dir, perm="elradfmwMT")
+                perm = "elr" if user.get("role") == "viewer" else "elradfmwMT"
+                if self.has_user(username):
+                    self.remove_user(username)
+                self.add_user(username, "*", shared_dir, perm=perm)
 
         class NetShareFTPHandler(FTPHandler):
             def on_file_sent(self, file):

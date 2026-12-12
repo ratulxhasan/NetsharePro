@@ -565,6 +565,43 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/users', requireAuth, (req, res) => {
+    const currentUser = (req as Request & { user?: string }).user || '';
+    res.json({
+      users: store.listShareUsers(),
+      currentUser,
+    });
+  });
+
+  app.post('/api/users', requireAuth, (req, res) => {
+    try {
+      const username = String(req.body?.username || '');
+      const password = String(req.body?.password || '');
+      const rawRole = String(req.body?.role || 'viewer').toLowerCase();
+      const role: 'viewer' | 'user' | 'admin' =
+        rawRole === 'admin' ? 'admin' : rawRole === 'user' ? 'user' : 'viewer';
+      store.upsertShareUser(username, password, role);
+      res.json({ ok: true, users: store.listShareUsers() });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/users/:username', requireAuth, (req, res) => {
+    try {
+      const target = String(req.params.username || '').trim();
+      const currentUser = (req as Request & { user?: string }).user || '';
+      if (target === currentUser) {
+        res.status(400).json({ error: 'Cannot remove the currently signed-in account.' });
+        return;
+      }
+      store.deleteShareUser(target);
+      res.json({ ok: true, users: store.listShareUsers() });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   // --- Termux Python Suite Browser & ZIP Export ---
   app.get('/api/termux/files', requireAuth, (req, res) => {
     const files = collectTermuxFiles(TERMUX_DIR);
@@ -759,7 +796,8 @@ async function startServer() {
       res.status(429).send(`Too many failed attempts. Retry in ${rate.retryAfter}s.`);
       return null;
     }
-    if (!store.verifyCredentials(user, pass)) {
+    const shareCheck = store.verifyShareCredentials(user, pass);
+    if (!shareCheck.ok) {
       store.recordLoginFailure(ip);
       store.logAccess('share_auth_failed', ip, user, 'Invalid Basic auth');
       res.setHeader('WWW-Authenticate', 'Basic realm="NetShare Pro File Share"');

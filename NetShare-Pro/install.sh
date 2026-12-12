@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
 echo "=== NetShare Pro v1.0.0 Installer ==="
@@ -90,6 +90,10 @@ cat > "${BIN_DIR}/netshare-uninstall" <<EOF
 exec bash "${INSTALL_DIR}/uninstall.sh" "\$@"
 EOF
 chmod +x "${BIN_DIR}/netshare-uninstall"
+
+if command -v termux-fix-shebang >/dev/null 2>&1; then
+  termux-fix-shebang "${BIN_DIR}/netshare" "${BIN_DIR}/netshare-uninstall" 2>/dev/null || true
+fi
 
 echo "Installation complete! Run 'netshare' to launch NetShare Pro."
 echo "Note (Android 11-16): If folders look empty, enable 'Allow management of all files' for Termux in Android Settings -> Apps -> Termux -> Permissions."

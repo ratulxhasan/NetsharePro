@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from core.security import CSRFManager, RateLimiter, hash_password, resolve_safe_path, verify_password
+from database.database import Database
 
 
 class TestSecurity(unittest.TestCase):
@@ -33,6 +34,24 @@ class TestSecurity(unittest.TestCase):
         tok = csrf.create("sess123")
         self.assertTrue(csrf.verify("sess123", tok))
         self.assertFalse(csrf.verify("other_sess", tok))
+
+    def test_persistent_database_users(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "netshare.db"
+            db1 = Database(db_path)
+            db1.upsert_user("admin", hash_password("admin1234"), "admin")
+            db1.upsert_user("guest1", hash_password("guest1234"), "viewer")
+
+            # Simulate restart with a fresh Database instance pointing to same SQLite file
+            db2 = Database(db_path)
+            users = db2.list_users()
+            self.assertEqual([u["username"] for u in users], ["admin", "guest1"])
+            guest = db2.get_user("guest1")
+            self.assertIsNotNone(guest)
+            self.assertEqual(guest["role"], "viewer")
+            self.assertTrue(verify_password("guest1234", guest["password_hash"]))
+            self.assertTrue(db2.delete_user("guest1"))
+            self.assertIsNone(db2.get_user("guest1"))
 
 
 if __name__ == "__main__":

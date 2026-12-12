@@ -83,9 +83,10 @@ class ProtocolManager {
               pendingUser = arg;
               send('331 Password required');
             } else if (cmd === 'PASS') {
-              if (store.verifyCredentials(pendingUser, arg)) {
-                authedUser = pendingUser;
-                store.logAccess('ftp_login', socket.remoteAddress || 'unknown', authedUser, 'FTP auth OK');
+              const authRes = store.verifyShareCredentials(pendingUser, arg);
+              if (authRes.ok) {
+                authedUser = `${pendingUser}:${authRes.role}`;
+                store.logAccess('ftp_login', socket.remoteAddress || 'unknown', pendingUser, `FTP auth OK (${authRes.role})`);
                 send('230 User logged in');
               } else {
                 store.logAccess('ftp_auth_failed', socket.remoteAddress || 'unknown', pendingUser, 'FTP auth failed');
@@ -166,7 +167,7 @@ class ProtocolManager {
                 send('550 File not found');
               }
             } else if (cmd === 'STOR') {
-              if (!pasvServer || !store.getConfig().allowUploads) {
+              if (!pasvServer || !store.getConfig().allowUploads || authedUser.endsWith(':viewer')) {
                 send('550 Upload unavailable');
                 continue;
               }

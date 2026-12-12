@@ -252,24 +252,52 @@ def main() -> None:
             elif choice == "12":
                 from config import STORAGE_PRESETS
 
-                cur_dir = cfg.get("shared_dir")
-                console.print(f"\nCurrent Shared Directory: [cyan]{cur_dir}[/cyan]")
-                console.print("Presets: [1] NetShare Folder  [2] All Phone Storage (Photos/Videos/Downloads)  [3] DCIM (Camera)  [4] Pictures  [5] Movies  [6] Download  [7] Custom")
-                preset_choice = Prompt.ask("Choose storage preset", choices=["1", "2", "3", "4", "5", "6", "7"], default="1")
-                preset_map = {
-                    "1": STORAGE_PRESETS["netshare"],
-                    "2": STORAGE_PRESETS["all_shared"],
-                    "3": STORAGE_PRESETS["dcim"],
-                    "4": STORAGE_PRESETS["pictures"],
-                    "5": STORAGE_PRESETS["movies"],
-                    "6": STORAGE_PRESETS["download"],
-                }
-                new_dir = preset_map[preset_choice] if preset_choice in preset_map else Prompt.ask("Custom directory path", default=cur_dir)
-                max_mb = IntPrompt.ask("Max upload MB", default=int(cfg.get("max_upload_mb", 250)))
-                allow_up = Confirm.ask("Allow admin file uploads?", default=bool(cfg.get("allow_uploads", True)))
-                visitor_ro = Confirm.ask("Keep visitor HTTP sharing read-only (download only, no upload/delete)?", default=bool(cfg.get("visitor_read_only", True)))
-                cfg.update({"shared_dir": new_dir, "max_upload_mb": max_mb, "allow_uploads": allow_up, "visitor_read_only": visitor_ro})
-                console.print(f"[green]Settings updated. Active shared path: {new_dir}[/green]")
+                sub_set = Prompt.ask("Settings section", choices=["storage", "users", "back"], default="storage")
+                if sub_set == "users":
+                    console.print(f"\nDatabase path: [cyan]{db.db_path}[/cyan]")
+                    for u in db.list_users():
+                        console.print(f"  - {u['username']} ({u['role']})")
+                    uact = Prompt.ask("User action", choices=["add", "delete", "back"], default="add")
+                    if uact == "add":
+                        uname = Prompt.ask("Username (2-32 chars)").strip()
+                        while True:
+                            upw = getpass.getpass("Password (min 4 chars): ")
+                            if len(upw) >= 4:
+                                break
+                            console.print("[red]Password too short.[/red]")
+                        urole = Prompt.ask("Role", choices=["viewer", "user", "admin"], default="viewer")
+                        if uname:
+                            db.upsert_user(uname, hash_password(upw), urole)
+                            console.print(f"[green]User '{uname}' ({urole}) saved to SQLite database.[/green]")
+                    elif uact == "delete":
+                        uname = Prompt.ask("Username to delete").strip()
+                        target = db.get_user(uname)
+                        if not target:
+                            console.print("[red]User not found.[/red]")
+                        elif target.get("role") == "admin" and db.count_admins() <= 1:
+                            console.print("[red]Cannot delete the last admin account.[/red]")
+                        else:
+                            db.delete_user(uname)
+                            console.print(f"[green]Deleted user '{uname}'.[/green]")
+                elif sub_set == "storage":
+                    cur_dir = cfg.get("shared_dir")
+                    console.print(f"\nCurrent Shared Directory: [cyan]{cur_dir}[/cyan]")
+                    console.print("Presets: [1] All Phone Storage (Photos/Videos/Downloads)  [2] DCIM (Camera)  [3] Pictures  [4] Movies  [5] Download  [6] NetShare Folder  [7] Custom")
+                    preset_choice = Prompt.ask("Choose storage preset", choices=["1", "2", "3", "4", "5", "6", "7"], default="1")
+                    preset_map = {
+                        "1": STORAGE_PRESETS["all_shared"],
+                        "2": STORAGE_PRESETS["dcim"],
+                        "3": STORAGE_PRESETS["pictures"],
+                        "4": STORAGE_PRESETS["movies"],
+                        "5": STORAGE_PRESETS["download"],
+                        "6": STORAGE_PRESETS["netshare"],
+                    }
+                    new_dir = preset_map[preset_choice] if preset_choice in preset_map else Prompt.ask("Custom directory path", default=cur_dir)
+                    max_mb = IntPrompt.ask("Max upload MB", default=int(cfg.get("max_upload_mb", 250)))
+                    allow_up = Confirm.ask("Allow admin file uploads?", default=bool(cfg.get("allow_uploads", True)))
+                    visitor_ro = Confirm.ask("Keep visitor HTTP sharing read-only (download only, no upload/delete)?", default=bool(cfg.get("visitor_read_only", True)))
+                    cfg.update({"shared_dir": new_dir, "max_upload_mb": max_mb, "allow_uploads": allow_up, "visitor_read_only": visitor_ro})
+                    console.print(f"[green]Settings updated. Active shared path: {new_dir}[/green]")
             elif choice == "13":
                 act = Prompt.ask("Server Manager", choices=["status", "start-all", "stop-all", "logs", "back"], default="status")
                 if act == "status":
